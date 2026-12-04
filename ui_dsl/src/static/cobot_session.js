@@ -71,6 +71,26 @@
     showState(sessionId ? 'idle' : 'none', sessionId ? 'Sessione cobot aperta' : 'Nessuna sessione cobot');
   }
 
+  let stopBtn = null;
+
+  function buildStopButton() {
+    const style = document.createElement('style');
+    style.textContent = `
+      #cobot-stop-btn{position:fixed;left:14px;bottom:14px;z-index:10000;padding:10px 18px;border:2px solid #7a0c06;
+        border-radius:8px;background:#d32f2f;color:#fff;font:bold 14px/1 system-ui,sans-serif;cursor:pointer;
+        box-shadow:0 2px 10px rgba(0,0,0,.35)}
+      #cobot-stop-btn:hover{background:#b71c1c}
+      #cobot-stop-btn:disabled{opacity:.6;cursor:default}`;
+    document.head.appendChild(style);
+    stopBtn = document.createElement('button');
+    stopBtn.id = 'cobot-stop-btn';
+    stopBtn.type = 'button';
+    stopBtn.title = 'Ferma subito il movimento in corso (arresto software, non è il pulsante di emergenza)';
+    stopBtn.textContent = '\u23F9 STOP';
+    stopBtn.addEventListener('click', () => CobotSession.stop());
+    document.body.appendChild(stopBtn);
+  }
+
   async function call(method, path, body) {
     const options = { method, headers: {} };
     if (body !== undefined) {
@@ -166,6 +186,24 @@
       return response;
     },
 
+    // Arresto software dell'operazione in corso; il robot resta in ERROR_LOCKED fino al recovery.
+    async stop() {
+      if (stopBtn) stopBtn.disabled = true;
+      try {
+        const { ok, data } = await call('POST', 'api/robot/stop');
+        const text = !ok ? (data.error || 'STOP non riuscito')
+          : (data.stop_requested ? 'STOP inviato: robot in ERROR_LOCKED, serve il recovery' : (data.message || 'Nessuna operazione in corso'));
+        showState('error', text);
+        window.dispatchEvent(new CustomEvent('cobot-stop', { detail: { ok, ...data } }));
+        return { ok, data };
+      } catch (error) {
+        showState('error', `STOP non riuscito: ${error.message}`);
+        return { ok: false, data: { error: error.message } };
+      } finally {
+        if (stopBtn) stopBtn.disabled = false;
+      }
+    },
+
     async release() {
       abortWait = true;
       const id = sessionId;
@@ -182,6 +220,7 @@
   });
 
   window.CobotSession = CobotSession;
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', buildBadge);
-  else buildBadge();
+  const init = () => { buildBadge(); buildStopButton(); };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();

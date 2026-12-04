@@ -211,6 +211,12 @@
       <div class="row" style="margin-top:0">
         <h2 style="margin:0">Stato cobot in tempo reale</h2>
         <span class="spacer"></span>
+        <label style="font-size:.75rem;color:#666">Unità angoli
+          <select id="angle-unit" onchange="setAngleUnit(this.value)">
+            <option value="deg">gradi (°)</option>
+            <option value="rad">radianti (rad)</option>
+          </select>
+        </label>
         <span id="live-mode" class="badge">—</span>
         <span id="live-operation">In attesa</span>
         <progress id="live-progress" max="100" value="0" hidden></progress>
@@ -220,6 +226,9 @@
         <div class="telemetry-cell"><div class="telemetry-label">TCP X (m)</div><div class="telemetry-value" id="live-x">—</div></div>
         <div class="telemetry-cell"><div class="telemetry-label">TCP Y (m)</div><div class="telemetry-value" id="live-y">—</div></div>
         <div class="telemetry-cell"><div class="telemetry-label">TCP Z (m)</div><div class="telemetry-value" id="live-z">—</div></div>
+        <div class="telemetry-cell"><div class="telemetry-label">Roll (<span class="angle-unit-label">°</span>)</div><div class="telemetry-value" id="live-roll">—</div></div>
+        <div class="telemetry-cell"><div class="telemetry-label">Pitch (<span class="angle-unit-label">°</span>)</div><div class="telemetry-value" id="live-pitch">—</div></div>
+        <div class="telemetry-cell"><div class="telemetry-label">Yaw (<span class="angle-unit-label">°</span>)</div><div class="telemetry-value" id="live-yaw">—</div></div>
       </div>
       <div id="live-joints"></div>
       <div id="telemetry-note" aria-live="polite">Lettura posizione, giunti, modalità e progresso dell’operazione.</div>
@@ -243,6 +252,18 @@
         <button class="sm" style="margin-top:16px" onclick="simSetContact(false)">No surface</button>
       </div>
       <div class="result-line" id="sim-result">Apply / insert / screw need a surface to push against.</div>
+      <hr style="margin:14px 0;border:none;border-top:1px solid #eee">
+      <h2>Simulator · scene (objects, screw and hole)</h2>
+      <div class="row">
+        <div class="col">
+          <label>Scene</label>
+          <select id="scene-preset"></select>
+        </div>
+        <button class="primary" style="margin-top:16px" onclick="sceneLoad()">Load / reset scene</button>
+        <button class="sm" style="margin-top:16px" onclick="sceneClear()">Empty scene</button>
+      </div>
+      <div class="result-line" id="scene-event">No scene: the gripper grasps without checking objects.</div>
+      <div id="scene-list" style="margin-top:8px"></div>
     </div>
 
     <!-- ── Connection ── -->
@@ -938,6 +959,7 @@
 </div><!-- /#layout -->
 
 <script src="/static/cobot_session.js"></script>
+<script src="/static/cobot_pose.js"></script>
 <script>
   // ── Joint definitions (Franka Panda) ────────────────────────────────────
   const JOINTS = [
@@ -1124,9 +1146,81 @@
   (async () => {
     try {
       const { ok, data } = await simCall('GET');
-      if (ok) { document.getElementById('sim-panel').hidden = false; simShow(data); }
+      if (ok) { document.getElementById('sim-panel').hidden = false; simShow(data); sceneRefresh(); }
     } catch (e) { /* no simulator: panel stays hidden */ }
   })();
+
+  // ── Simulator scene ─────────────────────────────────────────────────────
+  let _scene = null;
+  async function sceneCall(method, body) {
+    const opts = { method, headers: {} };
+    if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+    const r = await fetch('/sim-proxy/sim/scene', opts);
+    return { ok: r.ok, data: await r.json().catch(() => ({})) };
+  }
+  async function sceneLoad() {
+    const preset = document.getElementById('scene-preset').value;
+    const { ok, data } = await sceneCall('POST', { preset });
+    if (!ok) setResult('scene-event', data, false);
+    setTimeout(sceneRefresh, 500);
+  }
+  async function sceneClear() { await sceneCall('POST', {}); setTimeout(sceneRefresh, 500); }
+  function scenePoseFile(index, kind) {
+    const sc = _scene;
+    const o = sc.objects[index];
+    let pose;
+    if (kind === 'grasp') pose = { x: o.pos[0], y: o.pos[1], z: o.pos[2] };
+    else if (kind === 'above') pose = { x: o.pos[0], y: o.pos[1], z: o.pos[2] + 0.05 };
+    else {
+      const f = sc.fixtures.find(item => item.id === kind);
+      const screw = sc.objects.find(item => item.kind === 'screw');
+      pose = { x: f.pos[0], y: f.pos[1], z: f.top_z + (screw ? screw.tip_len : 0.0135) + 0.01 };
+    }
+    // tool verso il basso: roll = π (roll 0 lo rivolgerebbe verso l'alto)
+    const body = { name: `${o ? o.id : kind}_${kind}`, ...pose, roll: Math.PI, pitch: 0, yaw: 0 };
+    const blob = new Blob([JSON.stringify(body, null, 4)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `${body.name}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  function renderScene(data) {
+    const select = document.getElementById('scene-preset');
+    if (select.options.length !== (data.presets || []).length) {
+      select.innerHTML = (data.presets || []).map(name => `<option>${name}</option>`).join('');
+    }
+    _scene = data.scene;
+    const sc = data.scene;
+    const ev = document.getElementById('scene-event');
+    const box = document.getElementById('scene-list');
+    if (!sc || (!sc.objects.length && !sc.fixtures.length)) {
+      ev.className = 'result-line';
+      ev.textContent = 'No scene: the gripper grasps without checking objects.';
+      box.innerHTML = '';
+      return;
+    }
+    ev.className = 'result-line ok';
+    ev.textContent = sc.last_event ? `Last event: ${sc.last_event}` : `Scene "${sc.preset || 'custom'}" loaded.`;
+    const fmt = v => v.map(n => n.toFixed(3)).join(', ');
+    const rows = sc.objects.map((o, i) => `<tr>
+      <td><b>${o.id}</b></td><td>${o.kind}</td><td>${(o.width * 1000).toFixed(0)} mm</td>
+      <td>${fmt(o.pos)}</td><td>${o.state}${o.hole ? ` · ${o.turns} turns, ${o.advance_mm} mm` : ''}</td>
+      <td><button class="sm" onclick="scenePoseFile(${i}, 'grasp')">Grasp pose .json</button>
+          <button class="sm" onclick="scenePoseFile(${i}, 'above')">+5 cm .json</button></td></tr>`).join('');
+    const holes = sc.fixtures.filter(f => f.kind === 'hole').map(f => `<tr>
+      <td><b>${f.id}</b></td><td>hole</td><td>pilot ${(f.pilot * 1000).toFixed(0)} mm · thread ${(f.thread_len * 1000).toFixed(0)} mm @ ${(f.pitch * 1000).toFixed(1)} mm/turn</td>
+      <td>${fmt([...f.pos, f.top_z])}</td><td>tol ±${(f.lateral_tol * 1000).toFixed(1)} mm</td>
+      <td><button class="sm" onclick="scenePoseFile(-1, '${f.id}')">Above hole .json</button></td></tr>`).join('');
+    box.innerHTML = `<table style="width:100%;font-size:.78rem;border-collapse:collapse">
+      <tr style="text-align:left;color:#888"><th>id</th><th>kind</th><th>width / info</th><th>x, y, z (m)</th><th>state</th><th>poses</th></tr>${rows}${holes}</table>`;
+  }
+  async function sceneRefresh() {
+    try {
+      const { ok, data } = await sceneCall('GET');
+      if (ok) renderScene(data);
+    } catch (e) { /* simulator not available */ }
+  }
+  setInterval(() => { if (!document.getElementById('sim-panel').hidden) sceneRefresh(); }, 1500);
 
   function showState(id, data, ok, neutral) {
     const box = document.getElementById(id);
@@ -1136,13 +1230,34 @@
   }
 
   // ── Status, operation activity and live robot state ───────────────────────
+  let _angleUnit = localStorage.getItem('angleUnit') === 'rad' ? 'rad' : 'deg';
+  let _lastLiveState = null;
+  const fmtAngle = rad => !Number.isFinite(rad) ? '—'
+    : (_angleUnit === 'deg' ? (rad * CobotPose.DEG).toFixed(2) : rad.toFixed(3));
+
   function updateLiveJointValues(state) {
+    _lastLiveState = state;
     const values = state && (state.joint_positions || state.q_measured);
     JOINTS.forEach((_, index) => {
       const value = Array.isArray(values) ? values[index] : undefined;
-      document.getElementById(`live-q-${index}`).textContent = Number.isFinite(value) ? value.toFixed(3) : '—';
+      document.getElementById(`live-q-${index}`).textContent = fmtAngle(value);
+    });
+    const matrix = state && state.cartesian_pose && state.cartesian_pose.orientation
+      && state.cartesian_pose.orientation.matrix;
+    const rpy = Array.isArray(matrix) ? CobotPose.rpyFromMatrix(matrix) : null;
+    ['roll', 'pitch', 'yaw'].forEach(axis => {
+      document.getElementById(`live-${axis}`).textContent = rpy ? fmtAngle(rpy[axis]) : '—';
     });
   }
+
+  function setAngleUnit(unit) {
+    _angleUnit = unit === 'rad' ? 'rad' : 'deg';
+    localStorage.setItem('angleUnit', _angleUnit);
+    document.querySelectorAll('.angle-unit-label').forEach(el => { el.textContent = _angleUnit === 'deg' ? '°' : 'rad'; });
+    updateLiveJointValues(_lastLiveState);
+  }
+  document.getElementById('angle-unit').value = _angleUnit;
+  setAngleUnit(_angleUnit);
 
   async function refreshRobotTelemetry() {
     try {
@@ -1213,7 +1328,7 @@
 
       if (!connected) {
         updateLiveJointValues(null);
-        ['live-x','live-y','live-z'].forEach(id => { document.getElementById(id).textContent = '—'; });
+        ['live-x','live-y','live-z','live-roll','live-pitch','live-yaw'].forEach(id => { document.getElementById(id).textContent = '—'; });
         document.getElementById('telemetry-note').textContent = 'Robot disconnesso: nessuna telemetria disponibile.';
         return;
       }
@@ -1222,7 +1337,7 @@
       const state = await stateResponse.json().catch(() => ({}));
       if (!stateResponse.ok) {
         updateLiveJointValues(null);
-        ['live-x','live-y','live-z'].forEach(id => { document.getElementById(id).textContent = '—'; });
+        ['live-x','live-y','live-z','live-roll','live-pitch','live-yaw'].forEach(id => { document.getElementById(id).textContent = '—'; });
         document.getElementById('telemetry-note').textContent = state.error || 'Lettura stato robot non disponibile.';
         return;
       }

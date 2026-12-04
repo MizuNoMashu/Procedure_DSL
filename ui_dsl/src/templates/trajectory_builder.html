@@ -72,6 +72,15 @@
     .activity-mark { width:19px; text-align:center; font-weight:700; }
     #run-state { font-weight:600; }
     #gripper-state, #gripper-errors { max-height:155px; overflow:auto; white-space:pre-wrap; font: .76rem ui-monospace, monospace; background:#f6f8f9; border-radius:8px; padding:9px; margin-top:9px; }
+    .dropzone { border:2px dashed #9fb8be; border-radius:10px; padding:16px 12px; text-align:center; color:#53656c; font-size:.84rem; background:#f7fafb; cursor:pointer; }
+    .dropzone.over, #pipeline-panel.over { border-color:#146775; background:#e9f4f5; }
+    #pipeline-panel.over { outline:2px dashed #146775; }
+    .pose-chip { display:flex; align-items:center; gap:7px; flex-wrap:wrap; border:1px solid #d7e1e3; border-radius:8px; padding:7px 9px; margin-top:8px; background:#fff; cursor:grab; font-size:.78rem; }
+    .pose-chip .pose-name { font-weight:650; max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .pose-chip .pose-meta { color:#73848a; font-size:.7rem; flex-basis:100%; font-variant-numeric:tabular-nums; }
+    .roll-warning { margin-top:10px; padding:8px 10px; border-radius:8px; background:#fff4e0; color:#855613; border:1px solid #f0d49a; font-size:.78rem; }
+    .roll-warning:empty { display:none; }
+    .step-pose-tools { display:flex; gap:7px; align-items:center; flex-wrap:wrap; margin-top:10px; padding-top:9px; border-top:1px dashed #e1e8ea; }
     @media (max-width:800px) { .grid { grid-template-columns:1fr; } nav { overflow-x:auto; } main { padding:17px 12px 40px; } }
   </style>
 </head>
@@ -95,7 +104,12 @@
           <div class="live-cell"><div class="live-label">TCP X (m)</div><div class="live-value" id="builder-tcp-x">—</div></div>
           <div class="live-cell"><div class="live-label">TCP Y (m)</div><div class="live-value" id="builder-tcp-y">—</div></div>
           <div class="live-cell"><div class="live-label">TCP Z (m)</div><div class="live-value" id="builder-tcp-z">—</div></div>
+          <div class="live-cell"><div class="live-label">Roll (<span class="angle-unit-label">°</span>)</div><div class="live-value" id="builder-rpy-roll">—</div></div>
+          <div class="live-cell"><div class="live-label">Pitch (<span class="angle-unit-label">°</span>)</div><div class="live-value" id="builder-rpy-pitch">—</div></div>
+          <div class="live-cell"><div class="live-label">Yaw (<span class="angle-unit-label">°</span>)</div><div class="live-value" id="builder-rpy-yaw">—</div></div>
         </div>
+        <div class="row" style="margin:8px 0 0"><label for="angle-unit">Unità angoli (giunti, RPY)</label>
+          <select id="angle-unit" onchange="setAngleUnit(this.value)"><option value="deg">gradi (°)</option><option value="rad">radianti (rad)</option></select></div>
         <div id="builder-live-joints" class="live-joints"></div>
         <p id="builder-telemetry-note" class="hint" style="margin-top:7px">Aggiornamento live in attesa.</p>
         <div class="row">
@@ -130,6 +144,26 @@
       </section>
 
       <section class="panel">
+        <div class="panel-head"><h2>Pose da file (.json)</h2><button class="small" onclick="saveLivePose()">💾 Salva posa live</button></div>
+        <div id="pose-dropzone" class="dropzone" onclick="document.getElementById('pose-file-input').click()">
+          Trascina qui uno o più file <b>.json</b> (<code>q_rad</code> / <code>O_T_EE</code>)<br>oppure clicca per sceglierli
+        </div>
+        <input id="pose-file-input" type="file" accept=".json,application/json" multiple hidden>
+        <div class="row">
+          <div class="col"><label for="drop-type">Trascinando nella pipeline crea</label>
+            <select id="drop-type">
+              <option value="cartesian_pose">Movimento cartesiano assoluto</option>
+              <option value="joint_absolute">Movimento articolare assoluto</option>
+              <option value="moveit_pose">MoveIt · posa cartesiana</option>
+              <option value="moveit_joint">MoveIt · giunti</option>
+            </select></div>
+        </div>
+        <div id="pose-library"></div>
+        <div id="pose-result" class="result"></div>
+        <p class="hint" style="margin-top:8px">Trascina una posa (o un file) sulla pipeline per creare un blocco con i valori assoluti già compilati.</p>
+      </section>
+
+      <section class="panel">
         <div class="panel-head"><h2>Aggiungi operazione</h2></div>
         <div class="tools">
           <button onclick="addStep('moveit_pose')">＋ MoveIt · posa cartesiana</button>
@@ -144,11 +178,16 @@
           <button onclick="addStep('gripper_release')">＋ Gripper · rilascia</button>
           <button onclick="addStep('gripper_close')">＋ Gripper · chiudi</button>
         </div>
+        <div class="row">
+          <div class="col"><label for="default-roll">Roll di default per i nuovi blocchi di posa (°)</label>
+            <input id="default-roll" type="number" step="1" style="width:110px" onchange="setDefaultRoll(this.value)"></div>
+          <span class="hint" style="flex-basis:100%">180° = flangia verso il basso (pose abituali). 0° = verso l’alto.</span>
+        </div>
         <p class="hint" style="margin-top:10px">Le operazioni vengono eseguite dall’alto verso il basso. Puoi riordinarle o rimuoverle.</p>
       </section>
     </aside>
 
-    <section class="panel">
+    <section class="panel" id="pipeline-panel">
       <div class="panel-head"><div><h2>La tua pipeline</h2><p id="step-count" class="hint">0 operazioni</p></div></div>
       <div id="pipeline-empty" class="pipeline-empty">Aggiungi un movimento o un comando del gripper per iniziare.</div>
       <div id="pipeline-steps"></div>
@@ -166,6 +205,7 @@
   </div>
 </main>
 <script src="/static/cobot_session.js"></script>
+<script src="/static/cobot_pose.js"></script>
 <script>
   const PROXY = '/cobot-proxy';
   const MOVEIT_PROXY = '/moveit-proxy';
@@ -261,16 +301,32 @@
     }
   }
 
+  let angleUnit = localStorage.getItem('angleUnit') === 'rad' ? 'rad' : 'deg';
+  let lastLiveState = null;
+  const fmtAngle = rad => !Number.isFinite(rad) ? '—'
+    : (angleUnit === 'deg' ? (rad * CobotPose.DEG).toFixed(2) : rad.toFixed(3));
+  function setAngleUnit(unit) {
+    angleUnit = unit === 'rad' ? 'rad' : 'deg';
+    localStorage.setItem('angleUnit', angleUnit);
+    document.querySelectorAll('.angle-unit-label').forEach(el => { el.textContent = angleUnit === 'deg' ? '°' : 'rad'; });
+    setLiveRobotState(lastLiveState);
+  }
   function setLiveRobotState(state) {
+    lastLiveState = state;
     const positions = state && (state.joint_positions || state.q_measured);
     JOINT_LABELS.forEach((_, index) => {
       const value = Array.isArray(positions) ? positions[index] : undefined;
-      document.getElementById(`builder-q-${index}`).textContent = Number.isFinite(value) ? value.toFixed(3) : '—';
+      document.getElementById(`builder-q-${index}`).textContent = fmtAngle(value);
     });
     const tcp = state && (state.cartesian_pose?.position || state.tcp_position);
     ['x','y','z'].forEach(axis => {
       const value = tcp && tcp[axis];
       document.getElementById(`builder-tcp-${axis}`).textContent = Number.isFinite(value) ? value.toFixed(4) : '—';
+    });
+    const matrix = state && state.cartesian_pose?.orientation?.matrix;
+    const rpy = Array.isArray(matrix) ? CobotPose.rpyFromMatrix(matrix) : null;
+    ['roll','pitch','yaw'].forEach(axis => {
+      document.getElementById(`builder-rpy-${axis}`).textContent = rpy ? fmtAngle(rpy[axis]) : '—';
     });
   }
   async function connectRobot() {
@@ -387,11 +443,11 @@
     const num = (key, fallback) => Number.isFinite(p[key]) ? p[key] : fallback;
     switch (step.type) {
       case 'moveit_pose':
-        return `<p class="hint">Pianifica la posa con MoveIt (metri e radianti), poi esegue i waypoint calcolati.</p><div class="step-fields">${field('x','X (m)',num('x',0.4),{step:0.001})}${field('y','Y (m)',num('y',0),{step:0.001})}${field('z','Z (m)',num('z',0.4),{step:0.001})}${field('roll','Roll (rad)',num('roll',0))}${field('pitch','Pitch (rad)',num('pitch',0))}${field('yaw','Yaw (rad)',num('yaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}${field('segment_duration','Secondi per waypoint',num('segment_duration',0.7),{min:0.5,max:30,step:0.1})}</div>`;
+        return `<p class="hint">Pianifica la posa con MoveIt (metri e radianti), poi esegue i waypoint calcolati.</p><div class="step-fields">${field('x','X (m)',num('x',0.4),{step:0.001})}${field('y','Y (m)',num('y',0),{step:0.001})}${field('z','Z (m)',num('z',0.4),{step:0.001})}${field('roll','Roll (rad)',num('roll',defaultRoll()))}${field('pitch','Pitch (rad)',num('pitch',0))}${field('yaw','Yaw (rad)',num('yaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}${field('segment_duration','Secondi per waypoint',num('segment_duration',0.7),{min:0.5,max:30,step:0.1})}</div>`;
       case 'moveit_joint':
         return `<p class="hint">Pianifica verso i 7 target articolari usando lo stato reale attuale come start.</p>${jointFields('q', JOINT_LABELS.map((_, i) => num(`q${i}`, [0,-0.785,0,-2.356,0,1.571,0.785][i])))}<div class="step-fields">${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}${field('segment_duration','Secondi per waypoint',num('segment_duration',0.7),{min:0.5,max:30,step:0.1})}</div>`;
       case 'cartesian_pose':
-        return `<p class="hint">Comando diretto /api/motion-cartesian/move: posa assoluta TCP.</p><div class="step-fields">${field('x','X (m)',num('x',0.4),{step:0.001})}${field('y','Y (m)',num('y',0),{step:0.001})}${field('z','Z (m)',num('z',0.4),{step:0.001})}${field('roll','Roll (rad)',num('roll',0))}${field('pitch','Pitch (rad)',num('pitch',0))}${field('yaw','Yaw (rad)',num('yaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}${field('tolerance','Tolleranza posizione (m)',num('tolerance',0.01),{min:0.001})}${field('orientation_tolerance','Tolleranza orientamento (rad)',num('orientation_tolerance',0.05),{min:0.001})}</div>`;
+        return `<p class="hint">Comando diretto /api/motion-cartesian/move: posa assoluta TCP.</p><div class="step-fields">${field('x','X (m)',num('x',0.4),{step:0.001})}${field('y','Y (m)',num('y',0),{step:0.001})}${field('z','Z (m)',num('z',0.4),{step:0.001})}${field('roll','Roll (rad)',num('roll',defaultRoll()))}${field('pitch','Pitch (rad)',num('pitch',0))}${field('yaw','Yaw (rad)',num('yaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}${field('tolerance','Tolleranza posizione (m)',num('tolerance',0.01),{min:0.001})}${field('orientation_tolerance','Tolleranza orientamento (rad)',num('orientation_tolerance',0.05),{min:0.001})}</div>`;
       case 'cartesian_relative':
         return `<p class="hint">Spostamento relativo: delta XYZ in metri, delta RPY in radianti.</p><div class="step-fields">${field('dx','ΔX (m)',num('dx',0),{step:0.001})}${field('dy','ΔY (m)',num('dy',0),{step:0.001})}${field('dz','ΔZ (m)',num('dz',0),{step:0.001})}${field('droll','ΔRoll (rad)',num('droll',0))}${field('dpitch','ΔPitch (rad)',num('dpitch',0))}${field('dyaw','ΔYaw (rad)',num('dyaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}${field('tolerance','Tolleranza (m)',num('tolerance',0.01),{min:0.001})}</div>`;
       case 'joint_absolute':
@@ -419,7 +475,7 @@
       card.className = 'step-card';
       if (activityState.get(step.id)) card.classList.add(activityState.get(step.id));
       card.dataset.stepId = step.id;
-      card.innerHTML = `<header class="step-head"><span class="step-index">${index + 1}</span><span class="step-title">${TYPE_INFO[step.type].title}</span><span class="spacer"></span><button class="small" data-action="up" ${index === 0 ? 'disabled' : ''} title="Sposta su">↑</button><button class="small" data-action="down" ${index === steps.length - 1 ? 'disabled' : ''} title="Sposta giù">↓</button><button class="small danger" data-action="remove">Rimuovi</button></header><div class="step-body"><div class="row"><div class="col"><label>Tipo operazione</label><select data-action="type">${(TYPE_INFO[step.type].kind === 'move' ? MOVE_TYPES : GRIPPER_TYPES).map(type => `<option value="${type}" ${step.type === type ? 'selected' : ''}>${TYPE_INFO[type].title}</option>`).join('')}</select></div></div>${paramsMarkup(step)}<div class="result" data-step-result></div></div>`;
+      card.innerHTML = `<header class="step-head"><span class="step-index">${index + 1}</span><span class="step-title">${TYPE_INFO[step.type].title}</span><span class="spacer"></span><button class="small" data-action="up" ${index === 0 ? 'disabled' : ''} title="Sposta su">↑</button><button class="small" data-action="down" ${index === steps.length - 1 ? 'disabled' : ''} title="Sposta giù">↓</button><button class="small danger" data-action="remove">Rimuovi</button></header><div class="step-body"><div class="row"><div class="col"><label>Tipo operazione</label><select data-action="type">${(TYPE_INFO[step.type].kind === 'move' ? MOVE_TYPES : GRIPPER_TYPES).map(type => `<option value="${type}" ${step.type === type ? 'selected' : ''}>${TYPE_INFO[type].title}</option>`).join('')}</select></div></div>${paramsMarkup(step)}${stepPoseTools(step)}${CART_TYPES.includes(step.type) ? '<div class="roll-warning" data-roll-warning></div>' : ''}<div class="result" data-step-result></div></div>`;
       card.addEventListener('change', event => {
         const action = event.target.dataset.action;
         if (action === 'type') {
@@ -427,14 +483,22 @@
           step.type = event.target.value;
           step.params = {};
           renderPipeline();
+        } else if (action === 'pose-file') {
+          const entry = poseLibrary.find(item => String(item.id) === event.target.value);
+          if (entry) applyPoseToStep(step, entry.pose);
         } else if (event.target.dataset.param) {
           step.params[event.target.dataset.param] = Number(event.target.value);
         }
       });
       card.addEventListener('click', event => {
         const action = event.target.dataset.action;
-        if (!action || action === 'type') return;
+        if (!action || action === 'type' || action === 'pose-file') return;
         event.preventDefault();
+        if (action === 'live') {
+          CobotPose.readLive().then(pose => applyPoseToStep(step, pose))
+            .catch(error => setPipelineResult(`Posa live: ${error.message}`, 'error'));
+          return;
+        }
         readParamsFromDom();
         if (action === 'remove') steps = steps.filter(item => item.id !== step.id);
         if (action === 'up' && index > 0) [steps[index - 1], steps[index]] = [steps[index], steps[index - 1]];
@@ -447,6 +511,7 @@
     document.querySelectorAll('#pipeline-steps select, #pipeline-steps button').forEach(control => control.disabled = running || control.disabled);
     document.getElementById('run-pipeline').disabled = running || steps.length === 0;
     renderPipelineActivity();
+    updateRollWarnings();
   }
   function renderPipelineActivity() {
     const activityList = document.getElementById('pipeline-activity-list');
@@ -603,7 +668,11 @@
       return;
     }
     const sequence = validated.map(({ step }, index) => `${index + 1}. ${TYPE_INFO[step.type].title}`).join('\n');
-    if (!confirm(`Eseguire questa pipeline? Il cobot si muoverà realmente.\n\n${sequence}`)) return;
+    const rollWarnings = validated.map(({ step, params }, index) =>
+      CART_TYPES.includes(step.type) && rollNearZero(params.roll) ? `${index + 1}. ${TYPE_INFO[step.type].title}` : null).filter(Boolean);
+    const rollNote = rollWarnings.length
+      ? `\n\n⚠ ATTENZIONE: roll ≈ 0 (end effector verso l’alto, di norma si usa ≈ 180°) in:\n${rollWarnings.join('\n')}\nPossibili movimenti inconsueti o stop per limiti del Desk.` : '';
+    if (!confirm(`Eseguire questa pipeline? Il cobot si muoverà realmente.\n\n${sequence}${rollNote}`)) return;
     running = true;
     activityState.clear();
     validated.forEach(({ step }) => activityState.set(step.id, 'pending'));
@@ -651,6 +720,173 @@
       default: throw new Error('Tipo di movimento non supportato.');
     }
   }
+
+  // ── Pose da file / live: valori assoluti nei blocchi ──────────────────────
+  const CART_TYPES = ['cartesian_pose', 'moveit_pose'];
+  const JOINT_TYPES = ['joint_absolute', 'moveit_joint'];
+  const r6 = v => Math.round(v * 1e6) / 1e6;
+  let poseLibrary = [];
+  let nextPoseId = 1;
+  try { poseLibrary = JSON.parse(localStorage.getItem('poseLibrary') || '[]'); } catch { poseLibrary = []; }
+  nextPoseId = poseLibrary.reduce((m, e) => Math.max(m, e.id), 0) + 1;
+
+  function stepPoseTools(step) {
+    if (![...CART_TYPES, ...JOINT_TYPES].includes(step.type)) return '';
+    const options = poseLibrary.map(e => `<option value="${e.id}">${e.name.replace(/[<&"]/g, '')}</option>`).join('');
+    return `<div class="step-pose-tools"><span class="hint">Valore assoluto da:</span>
+      <button class="small" data-action="live" type="button">📡 Posa live</button>
+      <select data-action="pose-file"><option value="" selected disabled>📂 Posa da file…</option>${options}</select></div>`;
+  }
+
+  function applyPoseToStep(step, pose) {
+    readParamsFromDom();
+    try {
+      if (CART_TYPES.includes(step.type)) {
+        if (!pose.xyz) throw new Error('la posa non contiene la posizione cartesiana (O_T_EE)');
+        const [x, y, z] = pose.xyz;
+        const [roll, pitch, yaw] = pose.rpy || [0, 0, 0];
+        Object.assign(step.params, { x: r6(x), y: r6(y), z: r6(z), roll: r6(roll), pitch: r6(pitch), yaw: r6(yaw) });
+      } else {
+        if (!pose.joints) throw new Error('la posa non contiene i giunti (q_rad)');
+        pose.joints.forEach((v, i) => { step.params[`q${i}`] = r6(v); });
+      }
+    } catch (error) {
+      setPipelineResult(`Posa non applicabile: ${error.message}`, 'error');
+      return;
+    }
+    renderPipeline();
+    setPipelineResult('Valori assoluti della posa inseriti nel blocco.', 'good');
+  }
+
+  function stepFromPose(pose, type) {
+    steps.push({ id: nextId++, type, params: {} });
+    applyPoseToStep(steps[steps.length - 1], pose);
+  }
+
+  function poseTypeFor(pose, wanted) {
+    const needCart = CART_TYPES.includes(wanted);
+    if (needCart && !pose.xyz) return pose.joints ? 'joint_absolute' : null;
+    if (!needCart && !pose.joints) return pose.xyz ? 'cartesian_pose' : null;
+    return wanted;
+  }
+
+  function persistPoses() { localStorage.setItem('poseLibrary', JSON.stringify(poseLibrary)); }
+
+  function renderPoseLibrary() {
+    document.getElementById('pose-library').innerHTML = poseLibrary.map(e => {
+      const p = e.pose;
+      const meta = [p.joints ? `q: ${p.joints.map(v => v.toFixed(2)).join(' ')}` : '',
+        p.xyz ? `xyz: ${p.xyz.map(v => v.toFixed(3)).join(' ')} · rpy: ${(p.rpy || [0, 0, 0]).map(v => v.toFixed(2)).join(' ')}` : ''].filter(Boolean).join('<br>');
+      return `<div class="pose-chip" draggable="true" data-pose-id="${e.id}">
+        <span class="pose-name" title="${e.name.replace(/[<&"]/g, '')}">${e.name.replace(/[<&"]/g, '')}</span>
+        <span class="spacer"></span>
+        ${p.xyz ? `<button class="small" onclick="addStepFromLibrary(${e.id},'cartesian_pose')">＋ Cartesiano</button>` : ''}
+        ${p.joints ? `<button class="small" onclick="addStepFromLibrary(${e.id},'joint_absolute')">＋ Articolare</button>` : ''}
+        <button class="small danger" onclick="removePose(${e.id})" title="Rimuovi dall'elenco">✕</button>
+        <span class="pose-meta">${meta}</span></div>`;
+    }).join('');
+    renderPipeline();
+  }
+
+  function addStepFromLibrary(id, type) {
+    if (running) return;
+    const entry = poseLibrary.find(e => e.id === id);
+    if (entry) stepFromPose(entry.pose, type);
+  }
+  function removePose(id) { poseLibrary = poseLibrary.filter(e => e.id !== id); persistPoses(); renderPoseLibrary(); }
+
+  async function loadPoseFiles(files) {
+    const added = [], errors = [];
+    for (const file of files) {
+      try {
+        const pose = CobotPose.normalize(JSON.parse(await file.text()));
+        const entry = { id: nextPoseId++, name: file.name.replace(/\.json$/i, ''), pose: { ...pose } };
+        poseLibrary.push(entry);
+        added.push(entry);
+      } catch (error) {
+        errors.push(`${file.name}: ${error instanceof SyntaxError ? 'JSON non valido' : error.message}`);
+      }
+    }
+    persistPoses();
+    renderPoseLibrary();
+    const el = document.getElementById('pose-result');
+    el.className = `result ${errors.length ? 'error' : 'good'}`;
+    el.textContent = [added.length ? `Caricate ${added.length} pose.` : '', ...errors].filter(Boolean).join('\n');
+    return added;
+  }
+
+  async function saveLivePose() {
+    const el = document.getElementById('pose-result');
+    try {
+      CobotPose.download(await CobotPose.readLive());
+      el.className = 'result good'; el.textContent = 'Posa live salvata su file .json.';
+    } catch (error) { el.className = 'result error'; el.textContent = error.message; }
+  }
+
+  function dropAddSteps(entries) {
+    if (running) return;
+    const wanted = document.getElementById('drop-type').value;
+    for (const entry of entries) {
+      const type = poseTypeFor(entry.pose, wanted);
+      if (type) stepFromPose(entry.pose, type);
+    }
+  }
+
+  const isFileDrag = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  const isPoseDrag = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('text/pose-id');
+  const dropzone = document.getElementById('pose-dropzone');
+  const pipelinePanel = document.getElementById('pipeline-panel');
+  // evita che il browser apra il file se lo si lascia fuori dalle zone di drop
+  ['dragover', 'drop'].forEach(type => window.addEventListener(type, e => { if (isFileDrag(e)) e.preventDefault(); }));
+  dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('over'); });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('over'));
+  dropzone.addEventListener('drop', e => {
+    e.preventDefault(); dropzone.classList.remove('over');
+    if (isFileDrag(e)) loadPoseFiles(Array.from(e.dataTransfer.files));
+  });
+  document.getElementById('pose-file-input').addEventListener('change', e => { loadPoseFiles(Array.from(e.target.files)); e.target.value = ''; });
+  pipelinePanel.addEventListener('dragover', e => { if (isFileDrag(e) || isPoseDrag(e)) { e.preventDefault(); pipelinePanel.classList.add('over'); } });
+  pipelinePanel.addEventListener('dragleave', e => { if (!pipelinePanel.contains(e.relatedTarget)) pipelinePanel.classList.remove('over'); });
+  pipelinePanel.addEventListener('drop', async e => {
+    e.preventDefault(); pipelinePanel.classList.remove('over');
+    if (isFileDrag(e)) dropAddSteps(await loadPoseFiles(Array.from(e.dataTransfer.files)));
+    else if (isPoseDrag(e)) dropAddSteps(poseLibrary.filter(p => String(p.id) === e.dataTransfer.getData('text/pose-id')));
+  });
+  document.getElementById('pose-library').addEventListener('dragstart', e => {
+    const chip = e.target.closest && e.target.closest('[data-pose-id]');
+    if (chip) e.dataTransfer.setData('text/pose-id', chip.dataset.poseId);
+  });
+
+
+  // ── Roll di default e avviso roll ≈ 0 ─────────────────────────────────────
+  const ROLL_WARN_RAD = 5 * Math.PI / 180;
+  function defaultRoll() {
+    const deg = Number(localStorage.getItem('defaultRollDeg'));
+    return localStorage.getItem('defaultRollDeg') === null || !Number.isFinite(deg) ? Math.PI : r6(deg * Math.PI / 180);
+  }
+  function setDefaultRoll(deg) {
+    const value = Number(deg);
+    if (!Number.isFinite(value)) { document.getElementById('default-roll').value = r6(defaultRoll() * CobotPose.DEG); return; }
+    localStorage.setItem('defaultRollDeg', String(value));
+  }
+  function rollNearZero(roll) {
+    if (!Number.isFinite(roll)) return false;
+    const wrapped = Math.atan2(Math.sin(roll), Math.cos(roll));
+    return Math.abs(wrapped) < ROLL_WARN_RAD;
+  }
+  const ROLL_WARNING_TEXT = '⚠ Roll ≈ 0: l’end effector punta verso l’ALTO. Le pose abituali hanno roll ≈ 180° (π rad): con roll 0 il pianificatore può produrre movimenti inconsueti (spalla piegata di lato) e fermarsi per i limiti del Desk.';
+  function updateRollWarnings() {
+    document.querySelectorAll('#pipeline-steps [data-step-id]').forEach(card => {
+      const box = card.querySelector('[data-roll-warning]');
+      const input = card.querySelector('[data-param="roll"]');
+      if (box && input) box.textContent = input.value.trim() !== '' && rollNearZero(Number(input.value)) ? ROLL_WARNING_TEXT : '';
+    });
+  }
+  document.getElementById('pipeline-steps').addEventListener('input', updateRollWarnings);
+  document.getElementById('default-roll').value = r6(defaultRoll() * CobotPose.DEG);
+  document.getElementById('angle-unit').value = angleUnit;
+  setAngleUnit(angleUnit);
+  renderPoseLibrary();
   refreshBuilderTelemetry();
   setInterval(refreshBuilderTelemetry, 1000);
   renderPipeline();

@@ -180,7 +180,35 @@ def _read_config():
 
 @app.get("/sim/contact")
 def get_contact():
-    return jsonify(_read_config())
+    return jsonify({"contact_z": _read_config().get("contact_z")})
+
+
+SCENE_STATE_FILE = os.getenv("SIM_SCENE_STATE_FILE", "/tmp/cobot_sim_scene_state.json")
+
+
+@app.get("/sim/scene")
+def get_scene():
+    """Scena corrente (oggetti, fori, stato) scritta dal simulatore, più i preset disponibili."""
+    try:
+        with open(SCENE_STATE_FILE) as handle:
+            return jsonify(json.load(handle))
+    except (OSError, ValueError):
+        return jsonify({"presets": [], "scene": None})
+
+
+@app.post("/sim/scene")
+def set_scene():
+    """Carica una scena: {"preset": nome} oppure {"objects": [...], "fixtures": [...]}; {} la svuota."""
+    body = request.get_json(silent=True) or {}
+    if body.get("preset") not in (None, "none") and not isinstance(body.get("preset"), str):
+        return jsonify({"error": "preset deve essere una stringa"}), 400
+    scene = None if body.get("preset") in (None, "none") and not body.get("objects") and not body.get("fixtures") else body
+    config = _read_config()
+    config["scene"] = scene
+    config["scene_rev"] = int(config.get("scene_rev") or 0) + 1
+    with open(CONFIG_FILE, "w") as handle:
+        json.dump(config, handle)
+    return jsonify({"scene": scene, "scene_rev": config["scene_rev"]})
 
 
 @app.post("/sim/contact")
@@ -195,8 +223,10 @@ def set_contact():
         if not -0.5 <= value <= 1.5:
             return jsonify({"error": "contact_z in metri nel frame base (tra -0.5 e 1.5): "
                                      f"{value} è fuori dal raggio d'azione del robot"}), 400
+    config = _read_config()
+    config["contact_z"] = value
     with open(CONFIG_FILE, "w") as handle:
-        json.dump({"contact_z": value}, handle)
+        json.dump(config, handle)
     return jsonify({"contact_z": value})
 
 

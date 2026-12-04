@@ -22,6 +22,7 @@
   <div>Force Z <span id="force">—</span></div>
   <div>Surface <span id="surface">none</span></div>
   <div>σ<sub>min</sub>(J) <span id="sigma">—</span></div>
+  <div>Scene <span id="scene">none</span></div>
 </div>
 <div id="msg">Drag to orbit · wheel to zoom · right-drag to pan</div>
 <script type="module">
@@ -59,6 +60,66 @@ const plane = new THREE.Mesh(
 plane.visible = false;
 scene.add(plane);
 
+const sceneGroup = new THREE.Group();
+scene.add(sceneGroup);
+const sceneMeshes = new Map();
+const STATE_COLOR = { seated: 0x2ea043, in_hole: 0xd29922, held: 0x58a6ff };
+
+function makeObject(o) {
+  const g = new THREE.Group();
+  g.matrixAutoUpdate = false;
+  const mat = new THREE.MeshStandardMaterial({ color: o.color, metalness: o.kind === 'screw' ? 0.8 : 0.1, roughness: 0.45 });
+  let geo;
+  if (o.kind === 'sphere') geo = new THREE.SphereGeometry(o.width / 2, 24, 16);
+  else if (o.kind === 'cylinder') { geo = new THREE.CylinderGeometry(o.width / 2, o.width / 2, o.height, 28); geo.rotateX(Math.PI / 2); }
+  else if (o.kind === 'screw') {
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(o.width / 2, o.width / 2, 0.003, 20).rotateX(Math.PI / 2), mat);
+    head.position.z = -0.0015;
+    const shank = new THREE.Mesh(new THREE.CylinderGeometry(0.0015, 0.0015, o.tip_len, 12).rotateX(Math.PI / 2), mat);
+    shank.position.z = o.tip_len / 2;
+    g.add(head, shank);
+  } else geo = new THREE.BoxGeometry(o.width, o.width, o.height);
+  if (geo) g.add(new THREE.Mesh(geo, mat));
+  g.userData.mat = mat;
+  sceneGroup.add(g);
+  return g;
+}
+
+function syncScene(sc) {
+  const seen = new Set();
+  if (sc) {
+    for (const f of sc.fixtures || []) {
+      const key = 'f:' + f.id; seen.add(key);
+      if (!sceneMeshes.has(key)) {
+        const g = new THREE.Group();
+        const r = f.board_r;
+        const board = new THREE.Mesh(new THREE.BoxGeometry(2 * r, 2 * r, 0.05),
+          new THREE.MeshStandardMaterial({ color: f.kind === 'hole' ? 0x6e7681 : 0x4b5563, roughness: 0.8 }));
+        board.position.set(f.pos[0], f.pos[1], f.top_z - 0.025);
+        g.add(board);
+        if (f.kind === 'hole') {
+          const hole = new THREE.Mesh(new THREE.CircleGeometry(0.004, 24), new THREE.MeshBasicMaterial({ color: 0x0b0e12 }));
+          hole.position.set(f.pos[0], f.pos[1], f.top_z + 0.0005);
+          g.add(hole);
+        }
+        sceneGroup.add(g); sceneMeshes.set(key, g);
+      }
+    }
+    for (const o of sc.objects || []) {
+      const key = 'o:' + o.id; seen.add(key);
+      let g = sceneMeshes.get(key);
+      if (!g) { g = makeObject(o); sceneMeshes.set(key, g); }
+      const r = o.rot;
+      g.matrix.set(r[0], r[1], r[2], o.pos[0], r[3], r[4], r[5], o.pos[1], r[6], r[7], r[8], o.pos[2], 0, 0, 0, 1);
+      g.matrixWorldNeedsUpdate = true;
+      const tint = STATE_COLOR[o.state];
+      g.userData.mat.emissive.setHex(tint || 0x000000);
+      g.userData.mat.emissiveIntensity = tint ? 0.45 : 0;
+    }
+  }
+  for (const [key, g] of sceneMeshes) if (!seen.has(key)) { sceneGroup.remove(g); sceneMeshes.delete(key); }
+}
+
 let robot = null;
 const loader = new URDFLoader();
 loader.packages = { franka_description: '/pkg/franka_description' };
@@ -83,6 +144,10 @@ async function poll() {
     const sg = $('sigma');
     sg.textContent = s.sigma_min.toFixed(3) + (s.sigma_min < 0.05 ? ' ⚠ near singularity' : '');
     sg.style.color = s.sigma_min < 0.05 ? '#ff7b72' : '';
+    syncScene(s.scene);
+    const sc = s.scene;
+    $('scene').textContent = !sc ? 'none' : (sc.objects || []).map(o =>
+      o.id + ' ' + o.state + (o.hole ? ` (${o.turns} turns, ${o.advance_mm} mm)` : '')).join(' · ') || 'empty';
     if (s.contact_z === null || s.contact_z === undefined) {
       plane.visible = false; $('surface').textContent = 'none';
     } else {

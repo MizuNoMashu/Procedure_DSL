@@ -37,10 +37,19 @@ ROS topics (domain `SIM_ROS_DOMAIN_ID`, default 20): `/joint_states`, `/cobot_si
 | Cartesian control | near-undamped IK with null space towards home; singularities trigger a velocity reflex |
 | Torque control (impedance, force tasks) | diagonal inertia + viscous friction, gravity compensated |
 | Contact | optional horizontal plane so `apply` / `insert` / `screw` find a surface: set it from the UI (Cobot page → *Simulator · contact surface*, e.g. "Place under TCP");  collision thresholds from `set_collision_behavior` are honoured |
-| Gripper | homing, move, grasp (assumes an object of the requested width), stop |
+| Gripper | homing, move, grasp, stop. With an empty scene `grasp` always succeeds; with a scene it only succeeds on a real object (see *Scene*) |
 | Desk API | token, operating mode, joint brakes, FCI, safety recovery |
 
 Not simulated: link/environment collisions, real dynamics, real-time jitter. Treat results as functional checks, not as validation of gains on the real robot.
+
+## Scene: objects, screw and threaded hole
+
+Optional (Cobot page → *Simulator · scene*, or `POST :8080/sim/scene`). Presets: `screw_demo` (screw S1 on a pad + board with hole H1), `pick_demo` (cube, cylinder, sphere), `all`. The objects and holes show up in the 3D viewer; each object lists its position and has a *Grasp pose .json* download (tool pointing down, roll = π) that you can drop into the Trajectory Builder.
+
+* **Grasp**: succeeds only if the TCP is within 12 mm (radial) / 20 mm (axial) of the object, the tool axis is within 25° of the object's axis (a tool pointing up, roll ≈ 0, fails) and the requested width matches the object's width ± epsilon (screw head: 6 mm). A failed grasp closes the fingers empty. The held object follows the hand; opening the gripper releases it (it drops onto the board or the floor, z = 0).
+* **Insertion**: the tip of the held screw rests on the board. If it is within ±2.5 mm of the hole axis and within 6° of vertical it enters the 6 mm *pilot* with 3 N of friction (self-centering); otherwise it stalls on the surface, so `insert` fails with "bloccato".
+* **Screwing**: beyond the pilot the screw only goes down by turning: 1 mm per turn over a 3 mm thread (3 turns ≈ 19 rad, i.e. several `screw` passes with regrasp, since joint 7 only turns ~2 rad per pass). The thread opposes 0.15 Nm of friction; at the end of the thread a seating torque grows with the extra angle, so `stop_at_torque` ends the task with "coppia di serraggio raggiunta". Releasing the screw in the hole keeps its thread state (regrasp mode `gripper`).
+* Simplifications: symmetric objects (no yaw alignment of the fingers), no collisions between arm and objects, fixed M3-like geometry (edit `_scene.py` or POST custom `objects` / `fixtures`).
 
 ## Settings
 

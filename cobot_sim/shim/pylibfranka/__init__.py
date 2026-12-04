@@ -181,20 +181,52 @@ class Gripper:
             if scale:
                 _sim._time.sleep(step / scale)
 
+    def _release_held(self, target=None):
+        """Aprendo le dita (o con l'homing) l'oggetto afferrato viene rilasciato."""
+        core = self._core
+        with core.lock:
+            held = core.scene.held_object()
+            if held is not None and (target is None or target > held["width"] + 1e-4):
+                core.scene.release()
+
     def homing(self):
         self._core.gripper_grasped = False
+        self._release_held()
         return self._move_to(_sim.GRIPPER_MAX_WIDTH, 0.05)
 
     def move(self, width, speed):
         self._core.gripper_grasped = False
+        self._release_held(float(width))
         return self._move_to(float(width), float(speed))
 
     def grasp(self, width, speed, force, epsilon_inner=0.005, epsilon_outer=0.005):
         if force <= 0:
             raise CommandException("force deve essere > 0")
-        ok = self._move_to(float(width), float(speed))
-        self._core.gripper_grasped = bool(ok)
-        return ok
+        core = self._core
+        if not core.scene.enabled:
+            ok = self._move_to(float(width), float(speed))
+            core.gripper_grasped = bool(ok)
+            return ok
+
+        with core.lock:
+            pose, _ = core.ee_pose_and_jacobian(core.q)
+            ok, obj, reason = core.scene.try_grasp(pose, float(width), epsilon_inner, epsilon_outer)
+        if obj is None:
+            # nessun oggetto: le dita si chiudono a vuoto, come sul robot vero
+            self._move_to(0.0, float(speed))
+            core.gripper_grasped = False
+            core.scene.last_event = f"presa fallita: {reason}"
+            return False
+        self._move_to(min(float(width), obj["width"]) if not ok else obj["width"], float(speed))
+        if not ok:
+            core.gripper_grasped = False
+            core.scene.last_event = f"presa fallita: {reason}"
+            return False
+        with core.lock:
+            pose, _ = core.ee_pose_and_jacobian(core.q)
+            core.scene.attach(pose, obj)
+        core.gripper_grasped = True
+        return True
 
     def stop(self):
         self._core.gripper_stop.set()

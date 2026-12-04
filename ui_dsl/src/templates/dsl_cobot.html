@@ -408,6 +408,7 @@
       </div>
     </div>
     <div id="func-desc" style="font-size:0.78rem; color:#888; margin-bottom:8px;"></div>
+    <div id="pose-toolbar-modal"></div>
     <div id="param-inputs" style="margin-bottom:12px;"></div>
     <button class="primary" onclick="addOp()" id="add-op-btn" disabled>+ Add</button>
 
@@ -419,6 +420,7 @@
 </div>
 
 <script src="/static/cobot_session.js"></script>
+<script src="/static/cobot_pose.js"></script>
 <script>
 // ── Robot Setup ────────────────────────────────────────────────────────────
 async function cobotFetch(method, path, body) {
@@ -704,9 +706,11 @@ function onFuncChange() {
   if (!func) {
     document.getElementById('func-desc').textContent = '';
     document.getElementById('param-inputs').innerHTML = '';
+    document.getElementById('pose-toolbar-modal').innerHTML = '';
     return;
   }
   const meta = opReg[func];
+  document.getElementById('pose-toolbar-modal').innerHTML = poseToolbarHtml(func, 'pi-');
   document.getElementById('func-desc').textContent = meta.description || '';
   renderParamInputs(meta.params || {});
 }
@@ -901,6 +905,7 @@ function renderExecStep() {
         const meta = opReg[op.func];
         const paramEntries = Object.entries((meta && meta.params) || {});
         html += `<div class="exec-op-edit">`;
+        html += poseToolbarHtml(op.func, `epi-${i}-`);
         if (!paramEntries.length) {
           html += `<div style="font-size:0.78rem;color:#aaa;">No parameters for this function.</div>`;
         } else {
@@ -1032,6 +1037,82 @@ async function execAllOps(stepNum) {
   } finally {
     await CobotSession.release();
   }
+}
+
+
+// ── Pose helpers (live pose / .json files) ─────────────────────────────────
+const CART_KEYS = ['x', 'y', 'z', 'roll', 'pitch', 'yaw'];
+
+function poseTargets(func) {
+  const params = (opReg[func] && opReg[func].params) || {};
+  const joints = Object.entries(params)
+    .filter(([k, m]) => m.type === 'array7' && k !== 'delta').map(([k]) => k);
+  const cartesian = ['x', 'y', 'z'].every(k => k in params);
+  return { joints, cartesian };
+}
+
+function poseToolbarHtml(func, prefix) {
+  const t = poseTargets(func);
+  if (!t.joints.length && !t.cartesian) return '';
+  const q = `'${func}','${prefix}'`;
+  const select = t.joints.length > 1
+    ? `<select id="pt-${prefix}" title="Parametro da riempire">${t.joints.map(k => `<option>${esc(k)}</option>`).join('')}</select>`
+    : '';
+  return `
+    <div class="pose-toolbar" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0 10px;">
+      <span style="font-size:0.72rem;color:#888;text-transform:uppercase;">Posa</span>
+      ${select}
+      <button type="button" class="sm" onclick="poseFill('live',${q})">&#128225; Usa posa live</button>
+      <button type="button" class="sm" onclick="poseFill('file',${q})">&#128194; Carica da .json</button>
+      <button type="button" class="sm" onclick="poseSaveLive(${q})">&#128190; Salva posa live (.json)</button>
+      <span id="pstat-${prefix}" style="font-size:0.75rem;"></span>
+    </div>`;
+}
+
+function poseStatus(prefix, text, ok) {
+  const el = document.getElementById('pstat-' + prefix);
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = ok ? '#1a6630' : '#c00';
+}
+
+function fmtNum(v) { return String(Math.round(v * 1e6) / 1e6); }
+
+function applyPoseToInputs(pose, func, prefix) {
+  const t = poseTargets(func);
+  const filled = [];
+  if (t.joints.length && pose.joints) {
+    const sel = document.getElementById('pt-' + prefix);
+    const key = sel ? sel.value : t.joints[0];
+    const inp = document.getElementById(prefix + key);
+    if (inp) { inp.value = pose.joints.map(fmtNum).join(', '); filled.push(key); }
+  }
+  if (t.cartesian) {
+    if (!pose.xyz) throw new Error('La posa non contiene la posizione cartesiana (O_T_EE)');
+    const vals = [...pose.xyz, ...(pose.rpy || [0, 0, 0])];
+    CART_KEYS.forEach((k, i) => {
+      const inp = document.getElementById(prefix + k);
+      if (inp) inp.value = fmtNum(vals[i]);
+    });
+    filled.push('x,y,z,roll,pitch,yaw');
+  }
+  if (!filled.length) throw new Error('La posa non contiene i dati richiesti da questa funzione');
+  return filled;
+}
+
+async function poseFill(source, func, prefix) {
+  try {
+    const pose = source === 'live' ? await CobotPose.readLive() : await CobotPose.pickFile();
+    const filled = applyPoseToInputs(pose, func, prefix);
+    poseStatus(prefix, `Compilato: ${filled.join(', ')}`, true);
+  } catch (e) { poseStatus(prefix, e.message, false); }
+}
+
+async function poseSaveLive(func, prefix) {
+  try {
+    CobotPose.download(await CobotPose.readLive());
+    poseStatus(prefix, 'Posa live salvata', true);
+  } catch (e) { poseStatus(prefix, e.message, false); }
 }
 
 // ── Op string helpers ──────────────────────────────────────────────────────

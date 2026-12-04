@@ -23,6 +23,8 @@ import time as _std_time
 
 import numpy as np
 
+from ._scene import PRESETS, Scene
+
 try:  # con eventlet monkey-patched i loop di controllo devono dormire "per davvero"
     from eventlet.patcher import original as _original
 
@@ -232,6 +234,8 @@ class SimCore:
         self.gripper_width = GRIPPER_MAX_WIDTH
         self.gripper_grasped = False
         self.gripper_stop = _threading.Event()
+        self.scene = Scene()
+        self._scene_rev = None
 
         self._publisher = _StatePublisher(self)
         self._publisher.start()
@@ -247,10 +251,23 @@ class SimCore:
         self._config_mtime = mtime
         try:
             with open(self.config_file) as handle:
-                value = json.load(handle).get("contact_z")
+                config = json.load(handle)
+            value = config.get("contact_z")
             self.contact_z = None if value is None else float(value)
         except (OSError, ValueError, TypeError):
-            pass
+            return
+        rev = config.get("scene_rev")
+        if rev != self._scene_rev:
+            self._scene_rev = rev
+            self.load_scene(config.get("scene"))
+
+    def load_scene(self, scene_config):
+        with self.lock:
+            try:
+                self.scene.load(scene_config)
+            except (ValueError, KeyError, TypeError) as exc:
+                self.scene.load(None)
+                self.scene.last_event = f"scena non valida: {exc}"
 
     # ------------------------------------------------------------------
     # Cinematica
@@ -326,7 +343,10 @@ class SimCore:
     def update_contacts(self, dt):
         pose, jac = self.ee_pose_and_jacobian(self.q)
         wrench = np.zeros(6)
-        if self.contact_z is not None:
+        if self.scene.enabled:
+            wrench = self.scene.contact(pose, jac, self.dq, dt, self.contact_z)
+            self._prev_ee_z = None
+        elif self.contact_z is not None:
             z = pose[2, 3]
             vz = 0.0 if self._prev_ee_z is None else (z - self._prev_ee_z) / dt
             self._prev_ee_z = z
@@ -432,6 +452,7 @@ class SimCore:
                 "external_force": self.ext_wrench_base.tolist(),
                 "sigma_min": float(np.linalg.svd(self.ee_pose_and_jacobian(self.q)[1], compute_uv=False)[-1]),
                 "sim_time": self.sim_time,
+                "scene": self.scene.describe() if self.scene.enabled else None,
             }
 
 
@@ -445,6 +466,8 @@ class _StatePublisher:
             int(os.getenv("SIM_BRIDGE_PORT", "5599")),
         )
         self.rate = _env_float("SIM_PUBLISH_HZ", 30.0)
+        self.scene_file = os.getenv("SIM_SCENE_STATE_FILE", "/tmp/cobot_sim_scene_state.json")
+        self._last_scene_write = 0.0
         self._thread = None
 
     def start(self):
@@ -453,10 +476,27 @@ class _StatePublisher:
         self._thread = _threading.Thread(target=self._run, name="sim-state-publisher", daemon=True)
         self._thread.start()
 
+    def _write_scene_state(self):
+        # stato della scena per fake_desk (processo separato) e quindi per la UI
+        now = _time.monotonic()
+        if self.rate <= 0 or now - self._last_scene_write < 0.25:
+            return
+        self._last_scene_write = now
+        with self.core.lock:
+            payload = {"presets": list(PRESETS), "scene": self.core.scene.describe()}
+        try:
+            tmp = self.scene_file + ".tmp"
+            with open(tmp, "w") as handle:
+                json.dump(payload, handle)
+            os.replace(tmp, self.scene_file)
+        except OSError:
+            pass
+
     def _run(self):
         sock = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
         while True:
             self.core.refresh_config()
+            self._write_scene_state()
             if self.rate > 0:
                 try:
                     sock.sendto(json.dumps(self.core.snapshot()).encode(), self.addr)
