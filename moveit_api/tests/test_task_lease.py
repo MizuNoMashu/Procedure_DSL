@@ -2,9 +2,11 @@
 
 from pathlib import Path
 from unittest.mock import MagicMock
+import pytest
 
 
-def test_hardware_lease_returns_fci_to_cobot(monkeypatch):
+@pytest.mark.parametrize('executor', ['ros', 'cobot'])
+def test_hardware_lease_returns_fci_to_cobot(monkeypatch, executor):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     monkeypatch.setenv("MOVEIT_DRIVER_LAZY", "true")
     monkeypatch.setenv("MOVEIT_EXECUTOR", "ros")
@@ -46,8 +48,19 @@ def test_hardware_lease_returns_fci_to_cobot(monkeypatch):
     lease.finish_plan(keep_lease=True)
     assert lease.status_dict()["lease_state"] == "plan_pending"
 
-    lease.begin_execution()
-    lease.finish_execution()
+    if executor == 'cobot':
+        interface.policy.take.side_effect = ValueError('piano obsoleto')
+        with pytest.raises(ValueError):
+            lease.handoff('old')
+        assert lease.status_dict()['fci_owner'] == 'moveit'
+        interface.policy.take.side_effect = None
+        lease.handoff('valid')
+        interface.policy.take.assert_called_with('valid')
+        with pytest.raises(RuntimeError):
+            lease.handoff('valid')
+    else:
+        lease.begin_execution()
+        lease.finish_execution()
 
     assert lease.status_dict()["fci_owner"] == "cobot"
     assert lease.status_dict()["task_lease_active"] is False
@@ -131,3 +144,11 @@ def test_unknown_execution_outcome_keeps_ros_owner(monkeypatch):
     assert status["driver_active"] is True
     assert status["task_lease_active"] is True
     assert status["lease_state"] == "execution_uncertain"
+    with pytest.raises(RuntimeError):
+        lease.begin_plan()
+    with pytest.raises(RuntimeError):
+        lease.begin_execution()
+    with pytest.raises(RuntimeError):
+        lease.handoff('stale')
+    lease._expire_plan()
+    assert lease.status_dict()['lease_state'] == 'execution_uncertain'
