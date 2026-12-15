@@ -48,6 +48,7 @@ class MoveItTaskLease:
         with self._lock:
             active = self._process is not None and self._process.poll() is None
             return {
+                'cobot_handoff': self._enabled and self._hardware,
                 "driver_active": active,
                 "task_lease_active": active or self._cobot_lease_id is not None,
                 "fci_owner": "moveit" if active else (
@@ -64,6 +65,8 @@ class MoveItTaskLease:
         if not self._enabled:
             return
         with self._lock:
+            if self._state not in ('idle', 'plan_pending'):
+                raise RuntimeError(f'FCI non disponibile: {self._state}')
             if self._busy:
                 raise RuntimeError("Un task MoveIt è già in corso.")
             self._cancel_release_timer()
@@ -96,14 +99,27 @@ class MoveItTaskLease:
                 return
             self._release_locked()
 
-    def begin_execution(self) -> None:
+    def _require_pending(self):
+        if self._busy or self._state != 'plan_pending':
+            raise RuntimeError(f'Nessun piano eseguibile: {self._state}')
+        if self._process is None or self._process.poll() is not None:
+            raise RuntimeError('Driver MoveIt non attivo: ripianificare')
+
+    def handoff(self, plan_id: str) -> None:
+        """Consume exactly this plan and return FCI before a dashboard motion."""
+        with self._lock:
+            self._require_pending()
+            if not self._hardware or self._cobot_lease_id is None:
+                raise RuntimeError('Nessuna delega FCI da restituire a Cobot')
+            self._interface.policy.take(plan_id)
+            self._release_locked()
+
+    def begin_execution(self, plan_id: str) -> None:
         if not self._enabled:
             return
         with self._lock:
-            if self._busy:
-                raise RuntimeError("Un task MoveIt è già in corso.")
-            if self._process is None or self._process.poll() is not None:
-                raise RuntimeError("Nessuna lease MoveIt attiva: pianificare di nuovo.")
+            self._require_pending()
+            self._interface.policy.validate(plan_id)
             self._cancel_release_timer()
             self._busy = True
             self._state = "executing"
@@ -123,10 +139,12 @@ class MoveItTaskLease:
                 return
             self._release_locked()
 
-    def release(self) -> None:
+    def release(self, *, pending_only=False) -> None:
         if not self._enabled:
             return
         with self._lock:
+            if pending_only and self._state != 'plan_pending':
+                return
             if self._busy:
                 raise RuntimeError("Impossibile rilasciare la FCI durante un task MoveIt.")
             self._cancel_release_timer()
@@ -249,7 +267,9 @@ class MoveItTaskLease:
 
     def _expire_plan(self) -> None:
         try:
-            self.release()
+            with self._lock:
+                if threading.current_thread() is self._release_timer:
+                    self.release(pending_only=True)
         except Exception:
             logger.exception("Scadenza lease MoveIt: rilascio FCI non riuscito")
 

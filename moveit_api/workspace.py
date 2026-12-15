@@ -21,9 +21,12 @@ class ExecutionPolicy:
             self.pending = (token, time.monotonic()+self.ttl, trajectory)
             return token
 
-    def take(self, token):
+    def validate(self, token):
         if not self.pending or self.pending[0] != token or time.monotonic() >= self.pending[1]:
             raise ValueError('Piano non valido, già usato o scaduto: ripianificare')
+
+    def take(self, token):
+        self.validate(token)
         trajectory = self.pending[2]
         self.pending = None
         return trajectory

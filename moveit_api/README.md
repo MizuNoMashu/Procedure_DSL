@@ -20,7 +20,7 @@ L'override avvia UI, simulatore e MoveIt senza richiedere il runtime NVIDIA dell
 | Variabile | Significato |
 |---|---|
 | `MOVEIT_EXECUTOR=none` | Solo piano: esecuzione MoveIt disabilitata. Non disabilita gli altri comandi diretti del cobot. |
-| `MOVEIT_EXECUTOR=cobot` | Default. Il servizio cobot è l'unico proprietario della connessione FCI. MoveIt usa `USE_FAKE_HARDWARE=true` e lo start esplicito inviato dalla UI. Builder e pick-and-place richiedono questo esecutore. |
+| `MOVEIT_EXECUTOR=cobot` | Default. Il servizio cobot è l'unico proprietario della connessione FCI. MoveIt usa `USE_FAKE_HARDWARE=true` e lo start esplicito inviato dalla UI. |
 | `MOVEIT_EXECUTOR=ros` | Esecuzione nativa dall'interfaccia manuale o API tramite `/execute_trajectory`. Usa lo stato ROS. Incompatibile con `ROBOT_STATE_URL`: il fake hardware ROS non è il simulatore del viewer. |
 | `USE_FAKE_HARDWARE=true` | In modalità ROS muove il modello ROS. Con `false` il driver ROS si collega a `FRANKA_ROBOT_IP`; senza lease dinamica Cobot non deve detenere la FCI. `compose.ros.yaml` configura il passaggio esclusivo Cobot→MoveIt. |
 | `MOVEIT_PLAN_TTL=60` | Validità dell'ultimo piano ROS in secondi (massimo 3600). |
@@ -35,8 +35,12 @@ L'override avvia UI, simulatore e MoveIt senza richiedere il runtime NVIDIA dell
 
 In questa modalità **Plan** produce un piano senza muovere il robot; **Esegui con MoveIt** invia il piano salvato a MoveIt (`ExecuteTrajectory`). La dashboard e l'API Cobot restano attive. Quando si pianifica, Cobot chiude la connessione libfranka, MoveIt avvia il driver hardware e prende la FCI; al completamento dell'esecuzione, o alla scadenza del piano, il driver si arresta prima che Cobot si riconnetta. Le chiamate che richiedono il controllo diretto del braccio vengono rifiutate durante la lease.
 
+Se `/moveit/status` indica `cobot_handoff: true`, la dashboard offre anche punto-punto e Fly dopo Plan. La scelta di uno di questi comandi consuma il `plan_id` con `POST /moveit/handoff`, attende la riconnessione e verifica lo start prima dell'invio a Cobot. Un nuovo Plan sostituisce quello precedente. Con driver ROS permanente non è possibile passare la FCI a Cobot.
+
+Nel [Trajectory Builder](http://localhost:8000/trajectory-builder) ogni passo MoveIt pianifica dallo stato letto al momento di eseguirlo. **Automatico** usa ROS con delega oppure il controller temporizzato Cobot nel simulatore. Per singolo passo puoi selezionare anche tempi MoveIt via Cobot, Fly o punto-punto. I passi diretti e il gripper richiedono Cobot pronto. Il Pick & Place usa la scelta automatica. Se il piano scade, il passaggio FCI fallisce, arriva STOP o manca conferma del movimento, la sequenza si interrompe. Tenere aperta la pagina durante la sequenza.
+
 ```sh
-FRANKA_ROBOT_IP=172.16.0.2 \
+COBOT_DIR=../../cobot_franka/cobot-assembly-components/cobot FRANKA_ROBOT_IP=172.16.0.2 \
   docker compose -f docker-compose.yml -f compose.ros.yaml up --no-deps --build -d ui cobot moveit
 ```
 

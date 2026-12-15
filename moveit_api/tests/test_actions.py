@@ -67,7 +67,9 @@ def test_ros_execution(monkeypatch):
             '/moveit/execute',
             json={'plan_id': leased_plan.json['plan_id']},
         ).status_code == 200
-        lease.begin_execution.assert_called_once()
+        lease.begin_execution.assert_called_once_with(leased_plan.json['plan_id'])
+        assert client.post('/moveit/handoff', json={'plan_id':'selected'}).status_code == 200
+        lease.handoff.assert_called_once_with('selected')
         lease.finish_execution.assert_called_once_with(result_known=True)
 
         monkeypatch.setenv('MOVEIT_EXECUTOR', 'cobot')

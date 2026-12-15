@@ -36,6 +36,7 @@
   let pending = null;
   let badge = null;
   let abortWait = false;
+  let stopVersion = 0;
 
   function setId(id) {
     sessionId = id;
@@ -155,6 +156,7 @@
   }
 
   const CobotSession = {
+    stopVersion: () => stopVersion,
     clientId: () => clientId,
     id: () => sessionId,
     headers: () => (sessionId ? { 'X-Session-Id': sessionId } : {}),
@@ -169,7 +171,9 @@
       const method = (options.method || 'GET').toUpperCase();
       const url = `${PROXY}/${path}`;
       if (!needsSession(method, path)) return window.fetch(url, options);
+      const before = stopVersion;
       await CobotSession.ensure();
+      if (before !== stopVersion) throw new Error('STOP richiesto durante l’attesa della sessione.');
       const withSession = () => window.fetch(url, {
         ...options,
         headers: { ...(options.headers || {}), ...CobotSession.headers() },
@@ -180,6 +184,7 @@
         if (data.state && DEAD_STATES.has(data.state) || data.error === 'sessione sconosciuta') {
           setId(null);
           await CobotSession.ensure();
+          if (before !== stopVersion) throw new Error('STOP richiesto durante la riconnessione.');
           response = await withSession();
         }
       }
@@ -188,6 +193,7 @@
 
     // Arresto software dell'operazione in corso; il robot resta in ERROR_LOCKED fino al recovery.
     async stop() {
+      stopVersion++;
       if (stopBtn) stopBtn.disabled = true;
       try {
         // A native MoveIt goal is owned by ROS, not by the pylibfranka session.

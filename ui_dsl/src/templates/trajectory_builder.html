@@ -205,6 +205,7 @@
   </div>
 </main>
 <script src="/static/cobot_session.js"></script>
+<script src="/static/moveit_flow.js"></script>
 <script src="/static/cobot_pose.js"></script>
 <script>
   const PROXY = '/cobot-proxy';
@@ -441,11 +442,23 @@
   function paramsMarkup(step) {
     const p = step.params;
     const num = (key, fallback) => Number.isFinite(p[key]) ? p[key] : fallback;
+    if (step.type.startsWith('moveit_')) {
+      const method = p.execution || 'auto';
+      const options = {auto:'Automatico (ROS o Cobot)',timed:'Cobot · tempi MoveIt',fly:'Cobot · Fly-by',point:'Cobot · punto-punto'};
+      const selector = `<div class="col"><label>Esecuzione</label><select data-param="execution">${Object.entries(options).map(([key,label])=>`<option value="${key}" ${method===key?'selected':''}>${label}</option>`).join('')}</select></div>`;
+      const seconds = ['fly','point'].includes(method) ? field('segment_duration','Secondi per punto',num('segment_duration',.7),{min:.5,max:30,step:.1}) : '';
+      const blend = method==='fly' ? field('blend_radius','Raccordo (rad)',num('blend_radius',.15),{min:0,max:1}) : '';
+      const hint = method === 'fly' ? 'Fly raccorda i punti e può modificare il percorso.' : method === 'point' ? 'Arresto a ogni waypoint.' : 'Esecuzione continua con i tempi di MoveIt.';
+      return `<div class="step-fields">${selector}${seconds}${blend}</div><p class="hint">${hint}</p>` + movementFields(step,num);
+    }
+    return movementFields(step,num);
+  }
+  function movementFields(step,num) {
     switch (step.type) {
       case 'moveit_pose':
-        return `<p class="hint">Esecuzione continua con i tempi di MoveIt.</p><div class="step-fields">${field('x','X (m)',num('x',0.4),{step:0.001})}${field('y','Y (m)',num('y',0),{step:0.001})}${field('z','Z (m)',num('z',0.4),{step:0.001})}${field('roll','Roll (rad)',num('roll',defaultRoll()))}${field('pitch','Pitch (rad)',num('pitch',0))}${field('yaw','Yaw (rad)',num('yaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}</div>`;
+        return `<div class="step-fields">${field('x','X (m)',num('x',0.4),{step:0.001})}${field('y','Y (m)',num('y',0),{step:0.001})}${field('z','Z (m)',num('z',0.4),{step:0.001})}${field('roll','Roll (rad)',num('roll',defaultRoll()))}${field('pitch','Pitch (rad)',num('pitch',0))}${field('yaw','Yaw (rad)',num('yaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}</div>`;
       case 'moveit_joint':
-        return `<p class="hint">Pianifica dallo stato attuale ed esegue con i tempi di MoveIt.</p>${jointFields('q', JOINT_LABELS.map((_, i) => num(`q${i}`, [0,-0.785,0,-2.356,0,1.571,0.785][i])))}<div class="step-fields">${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}</div>`;
+        return `${jointFields('q', JOINT_LABELS.map((_, i) => num(`q${i}`, [0,-0.785,0,-2.356,0,1.571,0.785][i])))}<div class="step-fields">${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}</div>`;
       case 'cartesian_pose':
         return `<p class="hint">Comando diretto /api/motion-cartesian/move: posa assoluta TCP.</p><div class="step-fields">${field('x','X (m)',num('x',0.4),{step:0.001})}${field('y','Y (m)',num('y',0),{step:0.001})}${field('z','Z (m)',num('z',0.4),{step:0.001})}${field('roll','Roll (rad)',num('roll',defaultRoll()))}${field('pitch','Pitch (rad)',num('pitch',0))}${field('yaw','Yaw (rad)',num('yaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}${field('tolerance','Tolleranza posizione (m)',num('tolerance',0.01),{min:0.001})}${field('orientation_tolerance','Tolleranza orientamento (rad)',num('orientation_tolerance',0.05),{min:0.001})}</div>`;
       case 'cartesian_relative':
@@ -486,6 +499,9 @@
         } else if (action === 'pose-file') {
           const entry = poseLibrary.find(item => String(item.id) === event.target.value);
           if (entry) applyPoseToStep(step, entry.pose);
+        } else if (event.target.dataset.param === 'execution') {
+          readParamsFromDom();
+          renderPipeline();
         } else if (event.target.dataset.param) {
           step.params[event.target.dataset.param] = Number(event.target.value);
         }
@@ -545,8 +561,11 @@
     const params = { ...step.params };
     const numeric = Object.entries(params);
     for (const [key, value] of numeric) {
+      if (key === 'execution' && ['auto','timed','fly','point'].includes(value)) continue;
       if (!Number.isFinite(value)) throw new Error(`${TYPE_INFO[step.type].title}: parametro ${key} non numerico.`);
     }
+    if (['point','fly'].includes(params.execution) && !(params.segment_duration >= .5 && params.segment_duration <= 30)) throw new Error('Durata per punto: 0,5–30 s.');
+    if (params.execution === 'fly' && !(params.blend_radius >= 0 && params.blend_radius <= 1)) throw new Error('Raccordo Fly: 0–1 rad.');
     return params;
   }
   // Il cobot esegue un pre-check della traiettoria (budget annunciato come
@@ -587,15 +606,22 @@
     throw new Error('Timeout attendendo la fine dell’operazione cobot.');
   }
   async function executeDirectMotion(endpoint, body) {
+    const version = CobotSession.stopVersion();
+    const before = await MoveItFlow.readyCobot(cobot);
+    MoveItFlow.checkStop(version);
     const operationStartedAt = Date.now();
     const response = await cobot('POST', endpoint, body);
     if (!response.ok) throw new Error(response.data.error || `Richiesta rifiutata (${endpoint}).`);
     if (response.data.status === 'accepted') await waitForCobotIdle(240000, operationStartedAt);
-    const status = await cobot('GET', 'api/robot/status');
-    if (status.ok && status.data.mode === 'error_locked') throw new Error('Robot in ERROR_LOCKED: controllare errori e Desk/FCI.');
+    const last = (await MoveItFlow.readyCobot(cobot)).last_operation;
+    if (response.data.status === 'accepted' && (!last?.success || last.completed_at === before.last_operation?.completed_at)) {
+      throw new Error(last?.error || 'Esito del movimento non confermato');
+    }
     return response.data;
   }
   async function executeMoveIt(step, params) {
+    const version = CobotSession.stopVersion();
+    const source = await MoveItFlow.pipelineStatus(moveit);
     const startState = await cobot('GET', 'api/robot/state');
     if (!startState.ok || !Array.isArray(startState.data.joint_positions) || startState.data.joint_positions.length !== 7) {
       throw new Error(startState.data.error || 'Stato articolare reale non disponibile.');
@@ -610,18 +636,40 @@
       planPath = 'moveit/plan-joint';
       planBody = { joint_positions: Object.fromEntries(FR3_JOINT_NAMES.map((name, i) => [name, params[`q${i}`]])), speed_factor: params.speed_factor, start_joint_positions };
     }
+    MoveItFlow.checkStop(version);
     const plan = await moveit('POST', planPath, planBody);
     if (!plan.ok || !plan.data.success) throw new Error(plan.data.error || `MoveIt: ${plan.data.error_name || 'nessun piano trovato'}`);
     const trajectory = plan.data.trajectory;
     const points = trajectory && trajectory.points;
     if (!Array.isArray(points) || points.length === 0) throw new Error('MoveIt ha restituito una traiettoria vuota.');
-    if (plan.data.executor !== 'cobot') throw new Error('Il builder richiede MOVEIT_EXECUTOR=cobot');
-    const duration = points.at(-1).time_from_start;
+    if (source.mode !== plan.data.executor) throw new Error('Configurazione MoveIt cambiata durante il piano.');
+    const method = params.execution || 'auto';
+    const waypoints = MoveItFlow.ordered(trajectory,FR3_JOINT_NAMES);
+    if (method === 'auto' && source.mode === 'ros') {
+      setPipelineResult('Esecuzione ROS e restituzione della FCI a Cobot…');
+      await MoveItFlow.native(plan.data,moveit,version);
+      await MoveItFlow.readyCobot(cobot);
+      return `${points.length} punti eseguiti da ROS`;
+    }
+    setPipelineResult('Verifica controllo FCI e posizione iniziale…');
+    await MoveItFlow.prepareCobot(plan.data,moveit,async()=>{
+      const state = await cobot('GET','api/robot/state');
+      if (!state.ok || !Array.isArray(state.data.joint_positions)) throw new Error('Stato Cobot non disponibile');
+      return state.data.joint_positions;
+    },waypoints[0],version);
+    const before = await MoveItFlow.readyCobot(cobot);
+    const timed = method === 'auto' || method === 'timed';
+    const endpoint = timed ? 'execute-timed' : (method === 'fly' ? 'execute-trajectory-fly' : 'execute-trajectory');
+    const payload = timed ? trajectory : {waypoints, check_plan_start:true, speed_factor:params.speed_factor, segment_duration:params.segment_duration, blend_radius:params.blend_radius};
+    const duration = timed ? points.at(-1).time_from_start : points.length * params.segment_duration;
     const operationStartedAt = Date.now();
-    const execution = await cobot('POST', 'api/motion/execute-timed', trajectory);
-    if (!execution.ok) throw new Error(execution.data.error || 'Cobot ha rifiutato la traiettoria.');
+    MoveItFlow.checkStop(version);
+    const execution = await cobot('POST', `api/motion/${endpoint}`, payload);
+    if (!execution.ok || execution.data.status !== 'accepted') throw new Error(execution.data.error || 'Cobot ha rifiutato la traiettoria.');
     await waitForCobotIdle(trajectoryTimeoutMs(1, duration, execution.data.precheck_timeout_sec), operationStartedAt);
-    return `${points.length} punti MoveIt in ${duration.toFixed(2)} s`;
+    const last = (await MoveItFlow.readyCobot(cobot)).last_operation;
+    if (!last?.success || last.completed_at === before.last_operation?.completed_at) throw new Error(last?.error || 'Esito del movimento non confermato');
+    return `${points.length} punti eseguiti da Cobot · ${method}`;
   }
   async function executeGripper(step, params) {
     const paths = {
@@ -666,7 +714,7 @@
       setPipelineResult(reason, 'error');
       return;
     }
-    const sequence = validated.map(({ step }, index) => `${index + 1}. ${TYPE_INFO[step.type].title}`).join('\n');
+    const sequence = validated.map(({ step,params }, index) => `${index + 1}. ${TYPE_INFO[step.type].title}${params.execution ? ' · '+params.execution : ''}`).join('\n');
     const rollWarnings = validated.map(({ step, params }, index) =>
       CART_TYPES.includes(step.type) && rollNearZero(params.roll) ? `${index + 1}. ${TYPE_INFO[step.type].title}` : null).filter(Boolean);
     const rollNote = rollWarnings.length
@@ -679,7 +727,12 @@
     renderPipeline();
     setPipelineResult('Pipeline in esecuzione…', '');
     try {
+      const version = CobotSession.stopVersion();
+      await CobotSession.ensure();
+      if (validated.some(({step})=>step.type.startsWith('moveit_'))) await MoveItFlow.pipelineStatus(moveit);
       for (let i = 0; i < validated.length; i++) {
+        await MoveItFlow.readyCobot(cobot);
+        MoveItFlow.checkStop(version);
         const { step, params } = validated[i];
         const title = TYPE_INFO[step.type].title;
         activeStepId = step.id;
@@ -692,6 +745,7 @@
             : MOVE_TYPES.filter(type => type.startsWith('moveit_')).includes(step.type)
               ? await executeMoveIt(step, params)
               : await executeDirectStep(step, params);
+          MoveItFlow.checkStop(version);
           stepResult(step, String(result), true);
         } catch (error) {
           stepResult(step, error.message, false);

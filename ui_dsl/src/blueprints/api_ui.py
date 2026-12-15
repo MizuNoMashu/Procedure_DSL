@@ -213,7 +213,7 @@ def moveit_proxy(path):
             url=url,
             json=request.get_json(silent=True) if request.method == 'POST' else None,
             params=request.args,
-            timeout=145 if path in ('moveit/execute', 'moveit/plan-joint', 'moveit/plan-pose', 'moveit/plan-named') else 30,
+            timeout=330 if path.startswith('moveit/plan-') else (190 if path == 'moveit/execute' else 65),
         )
         return resp.content, resp.status_code, {'Content-Type': resp.headers.get('Content-Type', 'application/json')}
     except _requests.exceptions.ConnectionError:

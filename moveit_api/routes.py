@@ -287,6 +287,22 @@ def plan_pose():
     return _plan_result_response(result)
 
 
+@moveit_bp.post('/handoff')
+def handoff():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get('plan_id'), str):
+        return jsonify(error='plan_id richiesto'), 400
+    if not _task_lease or not _task_lease.enabled:
+        return jsonify(error='Delega FCI non attiva'), 409
+    try:
+        _task_lease.handoff(body['plan_id'])
+    except (RuntimeError, ValueError) as exc:
+        return jsonify(error=str(exc)), 409
+    except OSError as exc:
+        return jsonify(error=str(exc)), 503
+    return jsonify(released=True), 200
+
+
 @moveit_bp.post('/execute')
 def execute():
     body = request.get_json(silent=True)
@@ -299,14 +315,13 @@ def execute():
     result_known = True
     try:
         if _task_lease is not None and _task_lease.enabled:
-            _task_lease.begin_execution()
+            _task_lease.begin_execution(body['plan_id'])
             task_started = True
         try:
             result_code = _interface.execute(body['plan_id'])
-        except TimeoutError:
-            result_known = False
+        except ValueError:
             raise
-        except RuntimeError:
+        except Exception:
             result_known = False
             raise
     except PermissionError as exc:
@@ -356,10 +371,10 @@ def cancel():
     if (
         _task_lease is not None
         and _task_lease.enabled
-        and not _task_lease.status_dict()["task_busy"]
+        and _task_lease.status_dict()['lease_state'] == 'plan_pending'
     ):
         try:
-            _task_lease.release()
+            _task_lease.release(pending_only=True)
         except Exception as exc:
             return jsonify({"cancelled": cancelled, "error": str(exc)}), 503
     return jsonify({"cancelled": cancelled}), 200

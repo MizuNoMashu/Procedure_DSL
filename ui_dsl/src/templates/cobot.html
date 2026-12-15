@@ -565,7 +565,7 @@
         <div class="panel">
           <h3>MoveIt Plan → Execute (cartesian pose)</h3>
           <p style="font-size:0.72rem;color:#888;margin-bottom:8px">
-            Plan calcola senza muovere. Esegui piano mantiene i tempi MoveIt.
+            Plan calcola senza muovere. Dopo il piano scegli l’esecutore. Con delega ROS, Fly e punto-punto restituiscono prima il controllo a Cobot.
             Punto-punto e Fly Motion usano durate proprie; Fly può modificare il percorso.
           </p>
           <div class="row" style="flex-wrap:wrap">
@@ -639,8 +639,7 @@
         <div class="panel">
           <h3>MoveIt Plan → Execute (posizione articolare)</h3>
           <p style="font-size:0.72rem;color:#888;margin-bottom:8px">
-            Inserisci i 7 giunti target in radianti. Plan legge la configurazione reale corrente,
-            pianifica il percorso articolare con MoveIt e permette poi di eseguirlo sul cobot.
+            Inserisci i 7 giunti in radianti. Dopo Plan joints scegli come eseguire il piano. Fly raccorda i punti e può modificare il percorso.
           </p>
           <div id="mv-joint-rows"></div>
           <div class="param-row" style="margin-top:8px">
@@ -961,6 +960,7 @@
 </div><!-- /#layout -->
 
 <script src="/static/cobot_session.js"></script>
+<script src="/static/moveit_flow.js"></script>
 <script src="/static/cobot_pose.js"></script>
 <script>
   // ── Joint definitions (Franka Panda) ────────────────────────────────────
@@ -1874,6 +1874,7 @@
       const {ok, data} = await mf('GET', 'moveit/status');
       if (!ok || !data.ready) throw new Error(data.error || data.discovery_error || 'MoveIt non pronto');
       const needsRealStart = data.mode === 'cobot' || data.fci_owner === 'cobot';
+      if (data.cobot_handoff) await CobotSession.ensure();
       return {...data, start: needsRealStart ? await readRealJointPositions() : undefined};
     } catch (error) {
       setResult(resultId, {error: error.message}, false);
@@ -1882,7 +1883,15 @@
   }
 
   const plans = {};
+  function invalidatePlans() {
+    for (const prefix of ['mv','mv-joint']) {
+      delete plans[prefix];
+      setPlannedExecuteButtons(`${prefix}-execute-btn`, `${prefix}-fly-btn`, true);
+    }
+    _lastTrajectory = _lastJointTrajectory = null;
+  }
   async function cancelRos() {
+    invalidatePlans();
     const {ok, data} = await mf('POST', 'moveit/cancel');
     setResult('mv-plan-result', data, ok && data.cancelled);
   }
@@ -1890,12 +1899,11 @@
     if (source.mode !== data.executor || !['ros','cobot'].includes(data.executor)) return;
     const ros = data.executor === 'ros';
     document.getElementById('mv-cancel-ros').hidden = !ros;
-    if (ros) {
-      document.getElementById('mv-timed-btn').disabled = true;
-      document.getElementById('mv-joint-timed-btn').disabled = true;
-    }
-    plans[prefix] = {...data, target: source.target};
-    setPlannedExecuteButtons(`${prefix}-execute-btn`, `${prefix}-fly-btn`, ros);
+    invalidatePlans();
+    if (prefix === 'mv') _lastTrajectory = data.trajectory;
+    else _lastJointTrajectory = data.trajectory;
+    plans[prefix] = {...data, target: source.target, stopVersion:CobotSession.stopVersion()};
+    setPlannedExecuteButtons(`${prefix}-execute-btn`, `${prefix}-fly-btn`, ros && !(source.cobot_handoff && data.plan_id));
     const button = document.getElementById(`${prefix}-timed-btn`);
     button.disabled = ros && !data.plan_id;
     button.textContent = `${ros ? 'Esegui con MoveIt' : 'Esegui piano'} · ${source.target}`;
@@ -1905,15 +1913,37 @@
     const prefix = joint ? 'mv-joint' : 'mv';
     const resultId = `${prefix}-plan-result`;
     const plan = plans[prefix];
+    if (!plan) return;
     const duration = plan.trajectory.points.at(-1).time_from_start;
     if (!confirm(`Eseguire su ${plan.target} la traiettoria MoveIt di ${duration.toFixed(2)} s?`)) return;
-    setPlannedExecuteButtons(`${prefix}-execute-btn`, `${prefix}-fly-btn`, true);
+    invalidatePlans();
     if (plan.executor === 'ros') {
       setResult(resultId, {status: 'Esecuzione ROS in corso…'}, true);
-      const {ok, data} = await mf('POST', 'moveit/execute', {plan_id: plan.plan_id});
-      setResult(resultId, data, ok && data.success);
+      try {
+        const result = await MoveItFlow.native(plan, mf, plan.stopVersion);
+        setResult(resultId, result, true);
+      } catch (error) {
+        setResult(resultId, {error:error.message}, false);
+      }
     } else {
       await executeTrajectoryAndReport('api/motion/execute-timed', plan.trajectory, resultId, 1, duration);
+    }
+  }
+
+  async function executeViaCobot(endpoint, body, resultId, count, duration) {
+    const plan = plans[resultId.replace('-plan-result','')];
+    if (!plan) return;
+    invalidatePlans();
+    try {
+      await CobotSession.ensure();
+      if (plan.executor === 'ros') setResult(resultId, {status:'Restituzione FCI a Cobot…'}, true);
+      await MoveItFlow.prepareCobot(plan, mf, async()=>{
+        const state = await readRealJointPositions();
+        return FR3_JOINT_NAMES.map(name=>state[name]);
+      }, body.waypoints[0], plan.stopVersion);
+      await executeTrajectoryAndReport(endpoint, {...body,check_plan_start:true}, resultId, count, duration, plan.stopVersion);
+    } catch (error) {
+      setResult(resultId, {error:error.message}, false);
     }
   }
 
@@ -1940,8 +1970,9 @@
 
   // Invia una traiettoria al cobot, attende la fine (timeout dinamico) e riporta
   // l'esito reale, compreso un eventuale rifiuto del pre-check.
-  async function executeTrajectoryAndReport(endpoint, body, resultId, numWaypoints, segmentDuration) {
+  async function executeTrajectoryAndReport(endpoint, body, resultId, numWaypoints, segmentDuration, version = CobotSession.stopVersion()) {
     const before = await lastCobotOperation();
+    if (version !== CobotSession.stopVersion()) return setResult(resultId,{error:'STOP richiesto. Ripianificare.'},false);
     const { ok, data } = await cf('POST', endpoint, body);
     if (!ok || data.status !== 'accepted') {
       setResult(resultId, data, ok);
@@ -2005,7 +2036,7 @@
     if (!waypoints) return;
     if (!confirm(`Eseguire la traiettoria articolare MoveIt punto per punto (${waypoints.length} waypoint, ${segmentDuration} s/waypoint, con arresto a ogni waypoint)? Il cobot si muoverà davvero.`)) return;
 
-    await executeTrajectoryAndReport('api/motion/execute-trajectory', {
+    await executeViaCobot('api/motion/execute-trajectory', {
       waypoints,
       speed_factor: n('mv-joint-speed-n'),
       segment_duration: segmentDuration,
@@ -2021,7 +2052,7 @@
     if (!waypoints) return;
     if (!confirm(`Eseguire la traiettoria articolare MoveIt in Fly Motion (${waypoints.length} waypoint, durata richiesta ${(waypoints.length * segmentDuration).toFixed(1)} s, raccordo ${blendRadius} rad, senza fermarsi nei punti intermedi)? Il cobot si muoverà davvero.`)) return;
 
-    await executeTrajectoryAndReport('api/motion/execute-trajectory-fly', {
+    await executeViaCobot('api/motion/execute-trajectory-fly', {
       waypoints,
       speed_factor: n('mv-joint-speed-n'),
       segment_duration: segmentDuration,
@@ -2038,7 +2069,7 @@
     if (segmentDuration === null) return;
     if (!confirm(`Eseguire su cobot la traiettoria pianificata punto per punto (${numPts} waypoint, ${segmentDuration} s/waypoint, con arresto a ogni waypoint)? Il robot si muoverà davvero.`)) return;
 
-    await executeTrajectoryAndReport('api/motion/execute-trajectory', {
+    await executeViaCobot('api/motion/execute-trajectory', {
       waypoints,
       speed_factor: n('mv-speed-n'),
       segment_duration: segmentDuration,
@@ -2055,7 +2086,7 @@
     if (segmentDuration === null || blendRadius === null) return;
     if (!confirm(`Eseguire su cobot la traiettoria pianificata in Fly Motion (${numPts} waypoint, durata richiesta ${(numPts * segmentDuration).toFixed(1)} s, raccordo ${blendRadius} rad, senza fermarsi nei punti intermedi)? Il robot si muoverà davvero.`)) return;
 
-    await executeTrajectoryAndReport('api/motion/execute-trajectory-fly', {
+    await executeViaCobot('api/motion/execute-trajectory-fly', {
       waypoints,
       speed_factor: n('mv-speed-n'),
       segment_duration: segmentDuration,
@@ -2235,9 +2266,11 @@
     return Object.fromEntries(data.joint_positions.map((value, i) => [FR3_JOINT_NAMES[i], value]));
   }
 
-  async function planAndExecuteWorkflowPose(position, label, speedFactor, rpy) {
+  async function planAndExecuteWorkflowPose(position, label, speedFactor, rpy, version) {
     setMoveItWorkflowStatus(`${label}: lettura stato reale e pianificazione MoveIt…`);
+    const source = await MoveItFlow.pipelineStatus(mf);
     const start_joint_positions = await readRealJointPositions();
+    MoveItFlow.checkStop(version);
     const planned = await mf('POST', 'moveit/plan-pose', {
       position,
       rpy,
@@ -2255,7 +2288,7 @@
       throw new Error((planned.data && (planned.data.error || planned.data.error_name)) || `MoveIt non ha trovato un piano per ${label}.`);
     }
 
-    if (planned.data.executor !== 'cobot') throw new Error('Pick-and-place richiede MOVEIT_EXECUTOR=cobot');
+    if (planned.data.executor !== source.mode) throw new Error('Esecutore cambiato durante la pianificazione');
     const waypoints = jointTrajectoryWaypoints(planned.data.trajectory, 'pp-moveit-result');
     if (!waypoints) throw new Error('Giunti MoveIt incompatibili');
     _moveItWorkflowPlans.push({
@@ -2269,15 +2302,15 @@
     }, true, true);
 
     setMoveItWorkflowStatus(`${label}: esecuzione traiettoria (${points.length} waypoint)…`);
-    const lastBefore = await lastCobotOperation();
-    const execution = await cf('POST', 'api/motion/execute-timed', planned.data.trajectory);
-    if (!execution.ok) throw new Error(execution.data.error || `Il cobot ha rifiutato la traiettoria per ${label}.`);
-    await waitForCobotIdle(trajectoryTimeoutMs(1, points.at(-1).time_from_start, execution.data.precheck_timeout_sec));
-    const lastAfter = await lastCobotOperation();
-    if (!lastAfter || lastAfter.completed_at === lastBefore?.completed_at) throw new Error('Esito del movimento non disponibile');
-    if (!lastAfter.success) {
-      throw new Error(`${label}: ${lastAfter.error || 'traiettoria rifiutata o fallita'}`);
+    if (source.mode === 'ros') {
+      await MoveItFlow.native(planned.data, mf, version);
+    } else {
+      const execution = await executeTrajectoryAndReport('api/motion/execute-timed', planned.data.trajectory,
+        'pp-moveit-result', 1, points.at(-1).time_from_start, version);
+      if (!execution?.ok) throw new Error(execution?.data?.error || 'Esecuzione non confermata');
     }
+    await MoveItFlow.readyCobot(cf);
+    MoveItFlow.checkStop(version);
 
     // Il servizio risponde 202: controlla anche che il robot sia arrivato al waypoint finale
     // prima di proseguire con la presa o con la fase successiva.
@@ -2315,8 +2348,7 @@
       objectWidth = workflowNumber('pp-object-width', 'Larghezza oggetto');
       graspForce = workflowNumber('pp-object-force', 'Forza grasp');
       speedFactor = workflowNumber('mv-speed-n', 'Speed factor');
-      const status = await mf('GET', 'moveit/status');
-      if (!status.ok || !status.data.ready || status.data.mode !== 'cobot') throw new Error('Pick-and-place richiede MoveIt pronto e MOVEIT_EXECUTOR=cobot');
+      await MoveItFlow.pipelineStatus(mf);
       startRpy = [
         workflowNumber('pp-start-roll', 'Roll presa'),
         workflowNumber('pp-start-pitch', 'Pitch presa'),
@@ -2351,6 +2383,7 @@
     if (!confirmed) return;
 
     button.disabled = true;
+    const version = CobotSession.stopVersion();
     _moveItWorkflowPlans = [];
     showState('pp-moveit-plan-box', { plans: [] }, true, true);
     try {
@@ -2360,12 +2393,14 @@
       await waitForCobotIdle(30000);
 
       // L'apertura conferma che il gripper è operativo e pronto per il grasp.
+      MoveItFlow.checkStop(version);
       const opening = await cf('POST', 'api/gripper/open', { width_mm: 80, speed: 0.1 });
       if (!opening.ok || opening.data.success !== true) {
         throw new Error(opening.data.error || 'Inizializzazione/apertura del gripper non riuscita.');
       }
 
-      await planAndExecuteWorkflowPose(startPosition, 'Fase 2/6: raggiungimento posizione di presa', speedFactor, startRpy);
+      await planAndExecuteWorkflowPose(startPosition, 'Fase 2/6: raggiungimento posizione di presa', speedFactor, startRpy, version);
+      MoveItFlow.checkStop(version);
 
       setMoveItWorkflowStatus('Fase 3/6: presa oggetto con il gripper…');
       const grasp = await cf('POST', 'api/gripper/grasp', {
@@ -2381,7 +2416,8 @@
         throw new Error('Presa non confermata dallo stato del gripper; spostamento alla destinazione annullato.');
       }
 
-      await planAndExecuteWorkflowPose(endPosition, 'Fase 4/6: trasporto alla posizione finale', speedFactor, endRpy);
+      await planAndExecuteWorkflowPose(endPosition, 'Fase 4/6: trasporto alla posizione finale', speedFactor, endRpy, version);
+      MoveItFlow.checkStop(version);
 
       setMoveItWorkflowStatus('Fase 5/6: apertura del gripper e rilascio oggetto…');
       const release = await cf('POST', 'api/gripper/release');

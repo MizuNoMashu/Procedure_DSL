@@ -59,7 +59,7 @@ def test_hardware_lease_returns_fci_to_cobot(monkeypatch, executor):
         with pytest.raises(RuntimeError):
             lease.handoff('valid')
     else:
-        lease.begin_execution()
+        lease.begin_execution('valid')
         lease.finish_execution()
 
     assert lease.status_dict()["fci_owner"] == "cobot"
@@ -147,7 +147,7 @@ def test_unknown_execution_outcome_keeps_ros_owner(monkeypatch):
     with pytest.raises(RuntimeError):
         lease.begin_plan()
     with pytest.raises(RuntimeError):
-        lease.begin_execution()
+        lease.begin_execution('stale')
     with pytest.raises(RuntimeError):
         lease.handoff('stale')
     lease._expire_plan()
