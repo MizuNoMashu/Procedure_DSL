@@ -93,8 +93,9 @@ def health():
     )
 
     lazy_driver = task_lease.enabled
+    sim_adapter = os.getenv('MOVEIT_SIM_ADAPTER') == 'true'
     healthy = rclpy.ok() and (
-        lazy_driver or (move_group_available and controller_manager_available)
+        lazy_driver or (move_group_available and (controller_manager_available or sim_adapter))
     )
 
     body = {
@@ -105,6 +106,7 @@ def health():
             "initialized": rclpy.ok(),
             "move_group": move_group_available,
             "controller_manager": controller_manager_available,
+            "sim_adapter": sim_adapter,
             "nodes": nodes,
         },
         "moveit": moveit_interface.status_dict(),
@@ -133,6 +135,8 @@ def ready():
             "reason": "move_group non disponibile",
         }), 503
 
+    if os.getenv('MOVEIT_SIM_ADAPTER') == 'true' and not moveit_interface.is_ready:
+        return jsonify(ready=False, reason=moveit_interface.discovery_error), 503
     return jsonify({"ready": True}), 200
 
 

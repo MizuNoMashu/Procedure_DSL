@@ -1,0 +1,18 @@
+# Optional adapter for Apple Silicon. Layer only on top of compose.sim.yaml.
+services:
+  moveit:
+    image: procedure_dsl-moveit-sim:arm64
+    platform: linux/arm64
+    build:
+      dockerfile: Dockerfile.sim
+      additional_contexts:
+        simulator: service:cobot-sim
+    privileged: false
+    cap_add: !reset []
+    environment:
+      MOVEIT_SIM_ADAPTER: 'true'
+      MOVEIT_DRIVER_LAZY: 'false'
+      ROS_DOMAIN_ID: ${SIM_ROS_DOMAIN_ID:-20}
+    depends_on:
+      cobot-sim:
+        condition: service_healthy

@@ -5,8 +5,12 @@
 Dalla radice di Procedure_DSL, con Docker Compose ≥ 2.24.4 e BuildKit:
 
 ```sh
-docker compose -f docker-compose.yml -f compose.sim.yaml up --build ui
+./sim.sh
 ```
+
+Lo script sceglie in base all'architettura del motore Docker. Su x86-64 usa `docker-compose.yml` + `compose.sim.yaml`. Su ARM64 aggiunge `compose.sim.arm64.yaml`: MoveIt Humble nativo con OMPL e KDL, URDF e SRDF del simulatore, senza driver FCI. Usa il dominio ROS del simulatore per `/joint_states` e legge lo stato iniziale e il tavolo via HTTP. L'esecutore è Cobot simulato (`MOVEIT_EXECUTOR=cobot`); `none` permette solo il calcolo. Non è una simulazione del passaggio FCI fisico. L'avvio hardware Linux con `compose.ros.yaml` resta separato.
+
+Comandi utili: `./sim.sh ps`, `./sim.sh logs -f moveit`, `./sim.sh stop`. Per verificare la pianificazione dalla dashboard senza inviare movimenti, a simulatore fermo in posizione iniziale: `python3 moveit_api/tests/smoke_sim.py`.
 
 L'override avvia UI, simulatore e MoveIt senza richiedere il runtime NVIDIA dell'estrattore. Il contesto `controller` punta a `../../cobot_franka/cobot-assembly-components/cobot`. Su altre macchine impostare `COBOT_DIR` nella `.env` alla directory che contiene `app`, `src` e `requirements.txt`. Ricostruire dopo ogni modifica del controller. Senza override il default è `./cobot`: anche per il servizio fisico impostare `COBOT_DIR` al repository aggiornato.
 

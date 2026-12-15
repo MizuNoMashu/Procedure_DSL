@@ -1103,10 +1103,10 @@
     try {
       const r = await fetch(`${MOVEIT_PROXY}/${path}`, opts);
       const data = await r.json().catch(() => ({}));
-      log(method, `moveit/${path}`, r.ok, data);
+      log(method, path, r.ok, data);
       return { ok: r.ok, data };
     } catch(e) {
-      log(method, `moveit/${path}`, false, { error: e.message });
+      log(method, path, false, { error: e.message });
       return { ok: false, data: { error: e.message } };
     }
   }
