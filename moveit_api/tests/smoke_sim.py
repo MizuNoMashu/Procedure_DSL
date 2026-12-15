@@ -28,3 +28,15 @@ if __name__ == '__main__':
     assert all(abs(target[n]-v) < .002 for n,v in zip(order,points[-1]['positions']))
     assert all(a['time_from_start'] < b['time_from_start'] for a,b in zip(points,points[1:]))
     print(f"{len(points)} punti, {points[-1]['time_from_start']:.3f} s, esecutore: {plan['executor']}")
+    with urlopen('http://localhost:5002/health', timeout=5) as response:
+        adapter = json.load(response)['ros'].get('sim_adapter')
+    if adapter:
+        # The controller rejects joint 6 below 0.5445 rad (plus its margin).
+        # The broader manufacturer URDF by itself permits this position.
+        from urllib.error import HTTPError
+        try:
+            api('plan-joint', {'joint_positions': {**target, 'fr3_joint6': .51}, 'planning_time': 1})
+        except HTTPError as exc:
+            assert exc.code == 422, exc
+        else:
+            raise AssertionError('MoveIt accepted an out-of-range joint 6')
