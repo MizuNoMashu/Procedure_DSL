@@ -284,6 +284,14 @@ class MoveItInterface:
     def is_busy(self) -> bool:
         return self._planning_lock.locked()
 
+    def action_servers_ready(self, timeout_sec: float = 0.1) -> bool:
+        if not self._move_action_client.wait_for_server(timeout_sec=timeout_sec):
+            return False
+        return (
+            self._execute_client is None
+            or self._execute_client.wait_for_server(timeout_sec=timeout_sec)
+        )
+
     def status_dict(self) -> dict[str, Any]:
         return {
             "ready": self.is_ready,

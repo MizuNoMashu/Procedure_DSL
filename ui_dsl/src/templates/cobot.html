@@ -1261,11 +1261,116 @@
   document.getElementById('angle-unit').value = _angleUnit;
   setAngleUnit(_angleUnit);
 
+  async function showNativeMoveItStatus() {
+    const statusResponse = await fetch(`${MOVEIT_PROXY}/moveit/status`);
+    const status = await statusResponse.json().catch(() => ({}));
+    if (!statusResponse.ok || status.mode !== 'ros') return false;
+
+    const busy = status.busy === true;
+    const driverActive = status.driver_active !== false;
+    const robotReady = status.robot_ready !== false;
+    document.getElementById('conn-dot').className =
+      `dot ${status.ready && driverActive ? (busy ? 'busy' : 'online') : 'offline'}`;
+    document.getElementById('status-text').textContent = status.lease_state === 'execution_uncertain'
+      ? 'Esito ROS incerto · FCI resta a MoveIt; verificare il robot prima del rilascio'
+      : (status.task_lease_active
+        ? `FCI ceduta a MoveIt · ${status.lease_state || 'task in corso'}`
+      : (status.ready && driverActive
+        ? `MoveIt ROS pronto · ${status.target}`
+        : (status.driver_active === false
+          ? 'MoveIt disponibile · driver inattivo'
+          : `MoveIt ROS non pronto: ${status.discovery_error || 'move_group non disponibile'}`)));
+    const modeBadge = document.getElementById('mode-badge');
+    modeBadge.textContent = 'MoveIt ROS';
+    modeBadge.style.display = '';
+    document.getElementById('busy-badge').style.display = busy ? '' : 'none';
+    document.getElementById('live-mode').textContent = status.target || 'MoveIt ROS';
+    document.getElementById('live-operation').textContent = status.current_operation
+      ? `MoveIt: ${status.current_operation}`
+      : (status.task_lease_active
+        ? 'MoveIt possiede la FCI per il piano corrente'
+        : 'MoveIt ROS; API cobot non collegata');
+    document.getElementById('live-progress').hidden = true;
+    document.getElementById('live-progress-text').hidden = true;
+    updateRecoveryBanner(false);
+    _previousRobotSnapshot = null;
+
+    if (!status.ready || !driverActive || !robotReady) {
+      updateLiveJointValues(null);
+      ['live-x','live-y','live-z','live-roll','live-pitch','live-yaw'].forEach(id => {
+        document.getElementById(id).textContent = '—';
+      });
+      document.getElementById('telemetry-note').textContent =
+        status.discovery_error || 'Driver MoveIt non attivo; telemetria ROS non disponibile.';
+      return true;
+    }
+
+    const readMoveItEndpoint = async path => {
+      try {
+        const response = await fetch(`${MOVEIT_PROXY}/${path}`);
+        return {ok: response.ok, data: await response.json().catch(() => ({}))};
+      } catch (error) {
+        return {ok: false, data: {error: error.message}};
+      }
+    };
+    const [stateResult, poseResult] = await Promise.all([
+      readMoveItEndpoint('moveit/state'),
+      readMoveItEndpoint('moveit/pose'),
+    ]);
+    const jointState = stateResult.data.joint_state;
+    if (stateResult.ok && Array.isArray(jointState?.name) && Array.isArray(jointState?.position)) {
+      const positionsByName = Object.fromEntries(
+        jointState.name.map((name, index) => [name, jointState.position[index]])
+      );
+      updateLiveJointValues({
+        joint_positions: FR3_JOINT_NAMES.map(name => positionsByName[name]),
+      });
+    } else {
+      updateLiveJointValues(null);
+    }
+
+    const position = poseResult.ok && poseResult.data.position;
+    ['x','y','z'].forEach(axis => {
+      document.getElementById(`live-${axis}`).textContent =
+        Number.isFinite(position?.[axis]) ? position[axis].toFixed(4) : '—';
+    });
+    const orientation = poseResult.ok && poseResult.data.orientation;
+    ['roll', 'pitch', 'yaw'].forEach(axis => {
+      document.getElementById(`live-${axis}`).textContent = '—';
+    });
+    if (orientation && ['x','y','z','w'].every(key => Number.isFinite(orientation[key]))) {
+      const {x, y, z, w} = orientation;
+      const matrix = [
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+      ];
+      const rpy = CobotPose.rpyFromMatrix(matrix);
+      ['roll', 'pitch', 'yaw'].forEach(axis => {
+        document.getElementById(`live-${axis}`).textContent = fmtAngle(rpy[axis]);
+      });
+    }
+    const telemetryErrors = [];
+    if (!stateResult.ok) telemetryErrors.push(stateResult.data.error || 'giunti non disponibili');
+    if (!poseResult.ok) telemetryErrors.push(poseResult.data.error || 'posa TCP non disponibile');
+    document.getElementById('telemetry-note').textContent = [
+      `MoveIt/ROS · aggiornato ${new Date().toLocaleTimeString()}.`,
+      telemetryErrors.length ? telemetryErrors.join('; ') : '',
+      'Stato sicurezza/FCI da verificare su Franka Desk.',
+    ].filter(Boolean).join(' ');
+    return true;
+  }
+
   async function refreshRobotTelemetry() {
     try {
       const statusResponse = await fetch(`${PROXY}/api/robot/status`);
       const status = await statusResponse.json().catch(() => ({}));
       if (!statusResponse.ok) throw new Error(status.error || 'Stato robot non disponibile');
+
+      if (status.delegated_to_moveit === true) {
+        if (await showNativeMoveItStatus()) return;
+        throw new Error('FCI ceduta a MoveIt ma API MoveIt non raggiungibile.');
+      }
 
       const connected = status.connected === true;
       const busy = status.busy === true;
@@ -1356,9 +1461,15 @@
         ? `Aggiornato ${timestamp} · ATTENZIONE: flag collisione attivo.`
         : `Aggiornato ${timestamp}${busy && !position ? ' · giunti live; posa TCP non inclusa nel callback di questo movimento.' : ''}`;
     } catch (error) {
+      let errorMessage = error.message;
+      try {
+        if (await showNativeMoveItStatus()) return;
+      } catch (moveitError) {
+        errorMessage = `${errorMessage}; MoveIt: ${moveitError.message}`;
+      }
       document.getElementById('conn-dot').className = 'dot offline';
       document.getElementById('status-text').textContent = 'Cobot service unreachable';
-      document.getElementById('live-operation').textContent = error.message;
+      document.getElementById('live-operation').textContent = errorMessage;
       document.getElementById('telemetry-note').textContent = 'Impossibile aggiornare la telemetria.';
     }
   }
@@ -1762,7 +1873,8 @@
     try {
       const {ok, data} = await mf('GET', 'moveit/status');
       if (!ok || !data.ready) throw new Error(data.error || data.discovery_error || 'MoveIt non pronto');
-      return {...data, start: data.mode === 'cobot' ? await readRealJointPositions() : undefined};
+      const needsRealStart = data.mode === 'cobot' || data.fci_owner === 'cobot';
+      return {...data, start: needsRealStart ? await readRealJointPositions() : undefined};
     } catch (error) {
       setResult(resultId, {error: error.message}, false);
       return null;
@@ -1786,7 +1898,7 @@
     setPlannedExecuteButtons(`${prefix}-execute-btn`, `${prefix}-fly-btn`, ros);
     const button = document.getElementById(`${prefix}-timed-btn`);
     button.disabled = ros && !data.plan_id;
-    button.textContent = `Esegui piano · ${source.target}`;
+    button.textContent = `${ros ? 'Esegui con MoveIt' : 'Esegui piano'} · ${source.target}`;
   }
 
   async function executePlan(joint) {

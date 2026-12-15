@@ -1,5 +1,7 @@
+import atexit
 import logging
 import os
+import signal
 import threading
 from datetime import datetime, timezone
 
@@ -10,6 +12,7 @@ from rclpy.node import Node
 
 from moveit_client import MoveItInterface
 from routes import init_routes, moveit_bp
+from task_lease import MoveItTaskLease
 
 
 logging.basicConfig(level=logging.INFO)
@@ -47,8 +50,24 @@ moveit_interface = MoveItInterface(
 )
 moveit_interface.start_discovery_loop()
 
-init_routes(moveit_interface)
+task_lease = MoveItTaskLease(moveit_interface, ros_node)
+init_routes(moveit_interface, task_lease)
 app.register_blueprint(moveit_bp)
+atexit.register(task_lease.shutdown)
+
+
+def shutdown(signum=None, _frame=None) -> None:
+    logger.info("Arresto API MoveIt; rilascio eventuale lease FCI")
+    try:
+        task_lease.shutdown()
+    except Exception:
+        logger.exception("Rilascio della lease FCI non riuscito durante lo shutdown")
+    if signum is not None:
+        raise SystemExit(0)
+
+
+signal.signal(signal.SIGTERM, shutdown)
+signal.signal(signal.SIGINT, shutdown)
 
 
 def get_ros_nodes() -> list[str]:
@@ -73,10 +92,9 @@ def health():
         for node in nodes
     )
 
-    healthy = (
-        rclpy.ok()
-        and move_group_available
-        and controller_manager_available
+    lazy_driver = task_lease.enabled
+    healthy = rclpy.ok() and (
+        lazy_driver or (move_group_available and controller_manager_available)
     )
 
     body = {
@@ -90,6 +108,7 @@ def health():
             "nodes": nodes,
         },
         "moveit": moveit_interface.status_dict(),
+        "task_lease": task_lease.status_dict(),
     }
 
     return jsonify(body), 200 if healthy else 503
@@ -98,6 +117,9 @@ def health():
 @app.get("/ready")
 def ready():
     """Endpoint minimale per il Docker healthcheck."""
+    if task_lease.enabled:
+        return jsonify({"ready": True, **task_lease.status_dict()}), 200
+
     nodes = get_ros_nodes()
 
     move_group_available = any(

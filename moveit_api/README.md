@@ -22,13 +22,25 @@ L'override avvia UI, simulatore e MoveIt senza richiedere il runtime NVIDIA dell
 | `MOVEIT_EXECUTOR=none` | Solo piano: esecuzione MoveIt disabilitata. Non disabilita gli altri comandi diretti del cobot. |
 | `MOVEIT_EXECUTOR=cobot` | Default. Il servizio cobot è l'unico proprietario della connessione FCI. MoveIt usa `USE_FAKE_HARDWARE=true` e lo start esplicito inviato dalla UI. Builder e pick-and-place richiedono questo esecutore. |
 | `MOVEIT_EXECUTOR=ros` | Esecuzione nativa dall'interfaccia manuale o API tramite `/execute_trajectory`. Usa lo stato ROS. Incompatibile con `ROBOT_STATE_URL`: il fake hardware ROS non è il simulatore del viewer. |
-| `USE_FAKE_HARDWARE=true` | In modalità ROS muove il modello ROS. Con `false` il driver ROS si collega a `FRANKA_ROBOT_IP`: tenere scollegato il servizio pylibfranka e verificare la configurazione `fr3_arm_controller` e il relativo `FollowJointTrajectory`. |
+| `USE_FAKE_HARDWARE=true` | In modalità ROS muove il modello ROS. Con `false` il driver ROS si collega a `FRANKA_ROBOT_IP`; senza lease dinamica Cobot non deve detenere la FCI. `compose.ros.yaml` configura il passaggio esclusivo Cobot→MoveIt. |
 | `MOVEIT_PLAN_TTL=60` | Validità dell'ultimo piano ROS in secondi (massimo 3600). |
+| `MOVEIT_DRIVER_LAZY=true` | Avvia il driver hardware solo per il ciclo plan→execute; richiede `MOVEIT_EXECUTOR=ros`, `USE_FAKE_HARDWARE=false` e `COBOT_DELEGATION_URL`. Configurato da `compose.ros.yaml`. |
 | `SIM_CONTACT_Z` | Quota superiore iniziale in metri rispetto a `fr3_link0`. Vuoto = piano disattivato. Modificabile dalla UI. |
 | `SIM_TABLE_BOUNDS=0.15,1.0,-0.8,0.8,0.05` | Esempio `xmin,xmax,ymin,ymax,spessore` in metri. Sostituire con le misure effettive. Evitare che un tavolo rialzato inglobi la base. |
 | `MOVEIT_TABLE_Z` | Quota superiore statica senza simulatore, con gli stessi limiti XY. Vuoto = nessun tavolo aggiunto. Non viene letta dal controller fisico. |
 | `MOVEIT_EEF_LINK`, `MOVEIT_GROUP_NAME` | Override dei valori SRDF. Il simulatore usa `fr3_hand_tcp` con Franka Hand (103,4 mm dalla flangia). |
 | `MOVEIT_NS`, `MOVEIT_RVIZ`, `ROS_DOMAIN_ID`, `SIM_ROS_DOMAIN_ID` | Namespace, RViz (default spento), domini ROS separati (10 e 20). Il simulatore trasferisce lo stato via HTTP. |
+
+### Esecuzione nativa sul Franka fisico
+
+In questa modalità **Plan** produce un piano senza muovere il robot; **Esegui con MoveIt** invia il piano salvato a MoveIt (`ExecuteTrajectory`). La dashboard e l'API Cobot restano attive. Quando si pianifica, Cobot chiude la connessione libfranka, MoveIt avvia il driver hardware e prende la FCI; al completamento dell'esecuzione, o alla scadenza del piano, il driver si arresta prima che Cobot si riconnetta. Le chiamate che richiedono il controllo diretto del braccio vengono rifiutate durante la lease.
+
+```sh
+FRANKA_ROBOT_IP=172.16.0.2 \
+  docker compose -f docker-compose.yml -f compose.ros.yaml up --no-deps --build -d ui cobot moveit
+```
+
+`compose.ros.yaml` mette MoveIt sulla rete host, necessaria per il traffico FCI, abilita la delega interna Cobot→MoveIt e imposta `USE_FAKE_HARDWARE=false`. L'API MoveIt è disponibile sull'host a `http://localhost:5000`, Cobot a `http://localhost:5001` e UI a `http://localhost:8000`. Connettere il robot dalla dashboard prima di inviare un piano. Se il piano non viene eseguito, la lease scade secondo `MOVEIT_PLAN_TTL` (default 60 secondi). Se l'esecuzione va in timeout o il suo esito è incerto, la FCI resta a MoveIt: verificare che il robot sia fermo prima di chiamare manualmente `POST /moveit/release`.
 
 Il piano è un `CollisionObject` nel diff della singola richiesta: non è un ostacolo persistente in RViz. Il viewer e il modello di contatto usano gli stessi limiti XY. La simulazione dei contatti riguarda TCP/punta, non tutti i link. La geometria degli altri oggetti, gli utensili personalizzati e le telecamere non sono acquisiti automaticamente. Per le Jetson servono trasformazioni TF calibrate nel frame base e un aggiornamento esplicito della planning scene.
 

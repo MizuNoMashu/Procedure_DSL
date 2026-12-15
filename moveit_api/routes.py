@@ -11,11 +11,33 @@ from moveit_client.interface import MoveItNotReadyError, PlanningBusyError, erro
 moveit_bp = Blueprint("moveit", __name__, url_prefix="/moveit")
 
 _interface = None  # iniettato da app.py con init_routes()
+_task_lease = None
 
 
-def init_routes(interface) -> None:
-    global _interface
+def init_routes(interface, task_lease=None) -> None:
+    global _interface, _task_lease
     _interface = interface
+    _task_lease = task_lease
+
+
+def _plan_with_task_lease(plan_call):
+    if _task_lease is None or not _task_lease.enabled:
+        return plan_call()
+
+    _task_lease.begin_plan()
+    try:
+        result = plan_call()
+    except Exception as exc:
+        try:
+            _task_lease.finish_plan(False)
+        except Exception as cleanup_error:
+            raise RuntimeError(
+                f"{exc}; rilascio FCI dopo errore di planning fallito: {cleanup_error}"
+            ) from exc
+        raise
+
+    _task_lease.finish_plan(result.success and result.plan_id is not None)
+    return result
 
 
 def _not_ready():
@@ -23,6 +45,12 @@ def _not_ready():
         "error": "MoveIt non ancora pronto",
         "detail": _interface.discovery_error if _interface else "interface non inizializzata",
     }), 503
+
+
+def _planning_available() -> bool:
+    return _interface is not None and (
+        _interface.is_ready or (_task_lease is not None and _task_lease.enabled)
+    )
 
 
 def _busy():
@@ -65,7 +93,13 @@ def groups():
 def status():
     if _interface is None:
         return jsonify({"ready": False, "busy": False}), 200
-    return jsonify(_interface.status_dict()), 200
+    result = _interface.status_dict()
+    if _task_lease is not None and _task_lease.enabled:
+        lease_status = _task_lease.status_dict()
+        result.update(lease_status)
+        result["ready"] = True
+        result["robot_ready"] = lease_status["driver_active"] and _interface.is_ready
+    return jsonify(result), 200
 
 
 @moveit_bp.route("/state", methods=["GET"])
@@ -112,7 +146,7 @@ def plan_joint():
                              da cobot). Per pianificare da uno stato reale, passarlo esplicitamente
                              (es. letto da GET /api/robot/state del servizio cobot).
     """
-    if _interface is None or not _interface.is_ready:
+    if not _planning_available():
         return _not_ready()
 
     body = request.get_json(silent=True) or {}
@@ -123,16 +157,18 @@ def plan_joint():
     start_joint_positions = body.get("start_joint_positions")
 
     try:
-        result = _interface.plan_joint(
-            joint_positions={k: float(v) for k, v in joint_positions.items()},
-            group=body.get("group"),
-            speed_factor=float(body.get("speed_factor", 0.2)),
-            tolerance=float(body.get("tolerance", 0.001)),
-            planning_time=float(body.get("planning_time", 5.0)),
-            start_joint_positions=(
-                {k: float(v) for k, v in start_joint_positions.items()}
-                if start_joint_positions else None
-            ),
+        result = _plan_with_task_lease(
+            lambda: _interface.plan_joint(
+                joint_positions={k: float(v) for k, v in joint_positions.items()},
+                group=body.get("group"),
+                speed_factor=float(body.get("speed_factor", 0.2)),
+                tolerance=float(body.get("tolerance", 0.001)),
+                planning_time=float(body.get("planning_time", 5.0)),
+                start_joint_positions=(
+                    {k: float(v) for k, v in start_joint_positions.items()}
+                    if start_joint_positions else None
+                ),
+            )
         )
     except PlanningBusyError:
         return _busy()
@@ -155,7 +191,7 @@ def plan_named():
       speed_factor         : float (0,1] (default 0.2)
       start_joint_positions: vedi /moveit/plan-joint (opzionale)
     """
-    if _interface is None or not _interface.is_ready:
+    if not _planning_available():
         return _not_ready()
 
     body = request.get_json(silent=True) or {}
@@ -166,15 +202,17 @@ def plan_named():
     start_joint_positions = body.get("start_joint_positions")
 
     try:
-        result = _interface.plan_named(
-            state_name=state_name,
-            group=body.get("group"),
-            speed_factor=float(body.get("speed_factor", 0.2)),
-            planning_time=float(body.get("planning_time", 5.0)),
-            start_joint_positions=(
-                {k: float(v) for k, v in start_joint_positions.items()}
-                if start_joint_positions else None
-            ),
+        result = _plan_with_task_lease(
+            lambda: _interface.plan_named(
+                state_name=state_name,
+                group=body.get("group"),
+                speed_factor=float(body.get("speed_factor", 0.2)),
+                planning_time=float(body.get("planning_time", 5.0)),
+                start_joint_positions=(
+                    {k: float(v) for k, v in start_joint_positions.items()}
+                    if start_joint_positions else None
+                ),
+            )
         )
     except PlanningBusyError:
         return _busy()
@@ -203,7 +241,7 @@ def plan_pose():
       tolerance_orientation : radianti (default 0.02)
       start_joint_positions : vedi /moveit/plan-joint (opzionale)
     """
-    if _interface is None or not _interface.is_ready:
+    if not _planning_available():
         return _not_ready()
 
     body = request.get_json(silent=True) or {}
@@ -219,21 +257,23 @@ def plan_pose():
     start_joint_positions = body.get("start_joint_positions")
 
     try:
-        result = _interface.plan_pose(
-            position=position,
-            orientation=orientation,
-            rpy=rpy,
-            group=body.get("group"),
-            link_name=body.get("link_name"),
-            frame_id=body.get("frame_id"),
-            speed_factor=float(body.get("speed_factor", 0.2)),
-            tolerance_position=float(body.get("tolerance_position", 0.01)),
-            tolerance_orientation=float(body.get("tolerance_orientation", 0.02)),
-            planning_time=float(body.get("planning_time", 5.0)),
-            start_joint_positions=(
-                {k: float(v) for k, v in start_joint_positions.items()}
-                if start_joint_positions else None
-            ),
+        result = _plan_with_task_lease(
+            lambda: _interface.plan_pose(
+                position=position,
+                orientation=orientation,
+                rpy=rpy,
+                group=body.get("group"),
+                link_name=body.get("link_name"),
+                frame_id=body.get("frame_id"),
+                speed_factor=float(body.get("speed_factor", 0.2)),
+                tolerance_position=float(body.get("tolerance_position", 0.01)),
+                tolerance_orientation=float(body.get("tolerance_orientation", 0.02)),
+                planning_time=float(body.get("planning_time", 5.0)),
+                start_joint_positions=(
+                    {k: float(v) for k, v in start_joint_positions.items()}
+                    if start_joint_positions else None
+                ),
+            )
         )
     except PlanningBusyError:
         return _busy()
@@ -252,18 +292,59 @@ def execute():
     body = request.get_json(silent=True)
     if not isinstance(body, dict) or not isinstance(body.get('plan_id'), str):
         return jsonify(error='plan_id richiesto'), 400
+    task_started = False
+    error_response = None
+    result_code = None
+    cleanup_error = None
+    result_known = True
     try:
-        code = _interface.execute(body['plan_id'])
+        if _task_lease is not None and _task_lease.enabled:
+            _task_lease.begin_execution()
+            task_started = True
+        try:
+            result_code = _interface.execute(body['plan_id'])
+        except TimeoutError:
+            result_known = False
+            raise
+        except RuntimeError:
+            result_known = False
+            raise
     except PermissionError as exc:
-        return jsonify(error=str(exc)), 403
+        error_response = (jsonify(error=str(exc)), 403)
     except (PlanningBusyError, ValueError) as exc:
-        return jsonify(error=str(exc)), 409
+        error_response = (jsonify(error=str(exc)), 409)
     except TimeoutError as exc:
-        return jsonify(error=str(exc)), 504
+        error_response = (jsonify(error=str(exc)), 504)
     except RuntimeError as exc:
-        return jsonify(error=str(exc)), 503
-    success = code == MoveItErrorCodes.SUCCESS
-    return jsonify(success=success, error_name=error_code_name(code), error_code=code), 200 if success else 422
+        error_response = (jsonify(error=str(exc)), 503)
+    finally:
+        if task_started:
+            try:
+                _task_lease.finish_execution(result_known=result_known)
+            except Exception as exc:
+                cleanup_error = exc
+    if cleanup_error is not None:
+        return jsonify(
+            error="esecuzione terminata ma ripristino ownership FCI fallito",
+            detail=str(cleanup_error),
+        ), 503
+    if error_response is not None:
+        return error_response
+    success = result_code == MoveItErrorCodes.SUCCESS
+    return jsonify(success=success, error_name=error_code_name(result_code), error_code=result_code), 200 if success else 422
+
+
+@moveit_bp.post("/release")
+def release():
+    if _task_lease is None or not _task_lease.enabled:
+        return jsonify({"released": False, "reason": "lease on-demand non attiva"}), 409
+    try:
+        _task_lease.release()
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 409
+    except Exception as exc:
+        return jsonify({"error": "rilascio FCI fallito", "detail": str(exc)}), 503
+    return jsonify({"released": True}), 200
 
 
 @moveit_bp.route("/cancel", methods=["POST"])
@@ -272,4 +353,13 @@ def cancel():
     if _interface is None:
         return _not_ready()
     cancelled = _interface.cancel()
+    if (
+        _task_lease is not None
+        and _task_lease.enabled
+        and not _task_lease.status_dict()["task_busy"]
+    ):
+        try:
+            _task_lease.release()
+        except Exception as exc:
+            return jsonify({"cancelled": cancelled, "error": str(exc)}), 503
     return jsonify({"cancelled": cancelled}), 200

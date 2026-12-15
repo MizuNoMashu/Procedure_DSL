@@ -75,9 +75,17 @@ docker compose up ui cobot --no-deps --build
 # Just the MoveIt planner
 docker compose up moveit --no-deps --build
 
-# UI + cobot + MoveIt (Cobot uses host networking for Franka FCI)
+# Modalità base: Cobot possiede la FCI; MoveIt usa fake hardware per pianificare
 docker compose up ui cobot moveit --no-deps --build
 ```
+
+```sh
+# Dashboard Cobot sempre disponibile; MoveIt prende la FCI soltanto durante un task.
+FRANKA_ROBOT_IP=172.16.0.2 \
+  docker compose -f docker-compose.yml -f compose.ros.yaml up --no-deps --build -d ui cobot moveit
+```
+
+Configurare `FRANKA_ROBOT_IP` nel file `.env` se si vuole evitare di ripeterlo nel comando. In dashboard connettere prima il Cobot; quando si invia un piano MoveIt, Cobot rilascia la FCI e il driver ROS viene avviato con `USE_FAKE_HARDWARE=false`. Dopo l'esecuzione, MoveIt si arresta e Cobot riprende la connessione. Se il piano non viene eseguito, la lease termina dopo `MOVEIT_PLAN_TTL` (60 secondi). Se l'esecuzione va in timeout, la FCI resta a MoveIt finché non viene verificato che il robot sia fermo e la lease non viene rilasciata manualmente. Durante la lease le API che comandano direttamente il braccio rispondono con errore invece di tentare una seconda connessione FCI.
 
 ### Simulated cobot (ROS 2, no robot needed)
 

@@ -43,7 +43,7 @@ services:
     # libfranka's real-time FCI UDP traffic requires the host network.
     network_mode: host
     environment:
-      - FRANKA_ROBOT_IP=${FRANKA_ROBOT_IP:-172.16.0.3}
+      - FRANKA_ROBOT_IP=${FRANKA_ROBOT_IP:-172.16.0.2}
       - HOST=0.0.0.0
       - PORT=5001
     cap_add:
@@ -67,7 +67,7 @@ services:
 
     environment:
 
-      FRANKA_ROBOT_IP: ${FRANKA_ROBOT_IP:-172.16.0.3}
+      FRANKA_ROBOT_IP: ${FRANKA_ROBOT_IP:-172.16.0.2}
 
       USE_FAKE_HARDWARE: ${USE_FAKE_HARDWARE:-true}
 

@@ -51,6 +51,25 @@ def test_ros_execution(monkeypatch):
         assert client.post('/moveit/execute', json=body).status_code == 409
         executor.assert_called_once()
 
+        lease = MagicMock()
+        lease.enabled = True
+        interface._srdf = None
+        lease.begin_plan.side_effect = lambda: setattr(interface, '_srdf', MagicMock())
+        api.init_routes(interface, lease)
+        leased_plan = client.post(
+            '/moveit/plan-joint',
+            json={'group': 'arm', 'joint_positions': {'joint': .3}},
+        )
+        assert leased_plan.status_code == 200, leased_plan.json
+        lease.begin_plan.assert_called_once()
+        lease.finish_plan.assert_called_once_with(True)
+        assert client.post(
+            '/moveit/execute',
+            json={'plan_id': leased_plan.json['plan_id']},
+        ).status_code == 200
+        lease.begin_execution.assert_called_once()
+        lease.finish_execution.assert_called_once_with(result_known=True)
+
         monkeypatch.setenv('MOVEIT_EXECUTOR', 'cobot')
         monkeypatch.setenv('ROBOT_STATE_URL', 'http://cobot-sim:8090/state')
         sim = ros.MoveItInterface(MagicMock())

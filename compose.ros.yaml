@@ -1,0 +1,19 @@
+services:
+  ui:
+    environment:
+      MOVEIT_SERVICE_URL: http://host.docker.internal:5000
+  cobot:
+    environment:
+      - COBOT_ENABLE_MOVEIT_DELEGATION=true
+  moveit:
+    network_mode: host
+    ports: !reset []
+    stop_grace_period: 45s
+    environment:
+      FRANKA_ROBOT_IP: ${FRANKA_ROBOT_IP:-172.16.0.2}
+      USE_FAKE_HARDWARE: "false"
+      MOVEIT_EXECUTOR: ros
+      MOVEIT_DRIVER_LAZY: "true"
+      COBOT_DELEGATION_URL: http://127.0.0.1:5001/api/robot/moveit-lease
+      MOVEIT_DRIVER_START_TIMEOUT: ${MOVEIT_DRIVER_START_TIMEOUT:-120}
+      MOVEIT_DRIVER_STOP_TIMEOUT: ${MOVEIT_DRIVER_STOP_TIMEOUT:-30}
