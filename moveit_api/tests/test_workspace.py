@@ -1,8 +1,23 @@
 import unittest
-from moveit_api.workspace import snapshot, table_box
+from moveit_api.workspace import snapshot, table_box, ExecutionPolicy
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_execution_policy(self):
+        for mode in ('none', 'cobot'):
+            self.assertIsNone(ExecutionPolicy(mode, False, 60).store('trajectory'))
+        with self.assertRaises(ValueError):
+            ExecutionPolicy('ros', True, 60)
+        policy = ExecutionPolicy('ros', False, 60)
+        token = policy.store('trajectory')
+        self.assertEqual(policy.take(token), 'trajectory')
+        with self.assertRaises(ValueError):
+            policy.take(token)
+        old = policy.store('a')
+        policy.store('b')
+        with self.assertRaises(ValueError):
+            policy.take(old)
+
     def test_sim_table(self):
         joints, z = snapshot(dict(q=list(range(7)), contact_z=.23, age_sec=.05))
         self.assertEqual(joints['fr3_joint7'], 6)
