@@ -1,0 +1,25 @@
+services:
+  ui:
+    depends_on: !override
+      cobot-sim:
+        condition: service_healthy
+      moveit:
+        condition: service_started
+    environment:
+      COBOT_SERVICE_URL: http://cobot-sim:5001
+      SIM_SERVICE_URL: http://cobot-sim:8080
+  cobot-sim:
+    profiles: !reset []
+    build:
+      additional_contexts:
+        controller: ${COBOT_DIR:-../../cobot_franka/cobot-assembly-components/cobot}
+  moveit:
+    environment:
+      USE_FAKE_HARDWARE: 'true'
+      LOAD_GRIPPER: 'true'
+      MOVEIT_EEF_LINK: ${MOVEIT_EEF_LINK:-fr3_hand_tcp}
+      ROBOT_STATE_URL: http://cobot-sim:8090/state
+  cobot:
+    profiles: [hardware]
+  extractor:
+    profiles: [llm]

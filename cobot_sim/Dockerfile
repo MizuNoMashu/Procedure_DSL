@@ -1,5 +1,5 @@
 # Simulatore Franka FR3 su ROS 2 per l'API cobot.
-# Build context: la radice di Procedure_DSL (serve la cartella ./cobot).
+# BuildKit: contesto aggiuntivo controller = directory cobot del servizio.
 FROM ros:humble-ros-base-jammy
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -32,11 +32,11 @@ RUN set -e; V=/opt/sim/viewer/vendor; B=https://cdn.jsdelivr.net/npm; \
     curl -fsSL $B/three@0.160.0/examples/jsm/controls/OrbitControls.js -o $V/jsm/controls/OrbitControls.js; \
     for f in URDFLoader URDFClasses; do curl -fsSL $B/urdf-loader@0.12.3/src/$f.js -o $V/urdf/$f.js; done
 
-COPY cobot/requirements.txt /tmp/requirements.txt
+COPY --from=controller /requirements.txt /tmp/requirements.txt
 RUN python3 -m pip install -r /tmp/requirements.txt
 
-COPY cobot/app /srv/app
-COPY cobot/src /srv/src
+COPY --from=controller /app /srv/app
+COPY --from=controller /src /srv/src
 COPY cobot_sim/shim /opt/sim/shim
 COPY cobot_sim/viewer/index.html /opt/sim/viewer/index.html
 COPY cobot_sim/fake_desk.py cobot_sim/ros_bridge.py cobot_sim/entrypoint.sh /opt/sim/

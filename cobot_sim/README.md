@@ -65,11 +65,10 @@ Optional (Cobot page → *Simulator · scene*, or `POST :8080/sim/scene`). Prese
 `moveit` runs its own ROS fake hardware, so by default it believes the arm is at *its* home. Set `ROBOT_STATE_URL=http://cobot-sim:8090/state` and MoveIt plans from the simulated arm instead (start state, `/moveit/state`, `/moveit/pose`). Run both together:
 
 ```bash
-COBOT_SERVICE_URL=http://cobot-sim:5001 SIM_SERVICE_URL=http://cobot-sim:8080 ROBOT_STATE_URL=http://cobot-sim:8090/state \
-  docker compose --profile sim up ui cobot-sim moveit --build
+docker compose -f docker-compose.yml -f compose.sim.yaml up --build ui
 ```
 
-MoveIt is planner-only: it never moves anything, the cobot API executes (here: the simulator).
+Here the cobot API executes the timed trajectory in the simulator. The separate native ROS executor targets ROS controllers, not this viewer. See [configuration](../moveit_api/README.md) for `COBOT_DIR` and table geometry.
 
 ## Singularities
 

@@ -104,6 +104,11 @@ def _angle_between(a, b):
     return math.acos(float(np.clip(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)), -1.0, 1.0)))
 
 
+def on_table(point, bounds):
+    xmin, xmax, ymin, ymax, _ = bounds
+    return xmin <= point[0] <= xmax and ymin <= point[1] <= ymax
+
+
 class Scene:
     def __init__(self):
         self.objects = {}
@@ -211,7 +216,7 @@ class Scene:
     # Passo di simulazione: oggetto in mano e forze di contatto
     # ------------------------------------------------------------------
 
-    def contact(self, pose, jac, dq, dt, contact_z):
+    def contact(self, pose, jac, dq, dt, contact_z, bounds):
         """Aggiorna l'oggetto afferrato e ritorna il wrench (6, frame base, applicato al TCP)."""
         p_ee, rot = pose[:3, 3], pose[:3, :3]
         held = self.held_object()
@@ -235,7 +240,7 @@ class Scene:
             return max(0.0, CONTACT_K * penetration - CONTACT_D * vel[2])
 
         force[2] += push(self.floor_z - point[2]) if point[2] < self.floor_z else 0.0
-        if contact_z is not None and point[2] < contact_z:
+        if contact_z is not None and point[2] < contact_z and on_table(point, bounds):
             force[2] += push(contact_z - point[2])
 
         in_hole = None

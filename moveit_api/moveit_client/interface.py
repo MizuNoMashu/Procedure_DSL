@@ -8,11 +8,8 @@ richiederebbe duplicare quella configurazione in un altro formato. Qui
 invece si parla con il move_group già avviato da entrypoint.sh, esattamente
 come fa MoveGroupInterface in C++ (stesse action/service ROS 2 standard).
 
-IMPORTANTE: questo modulo è SOLO un pianificatore. Ogni goal viene inviato
-con planning_options.plan_only = True: move_group calcola la traiettoria
-(IK + collision checking + OMPL) e la restituisce, ma non la esegue mai —
-non invia comandi né al robot reale né al fake hardware. L'attuazione resta
-interamente a carico del servizio 'cobot' (pylibfranka).
+Le richieste plan-* non muovono il robot. In modalità ros l'azione separata
+ExecuteTrajectory può eseguire l'ultimo piano su richiesta esplicita.
 """
 
 from __future__ import annotations
@@ -31,9 +28,10 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 
 from geometry_msgs.msg import Point, Pose, PoseStamped, Quaternion
-from moveit_msgs.action import MoveGroup
+from moveit_msgs.action import ExecuteTrajectory, MoveGroup
 from moveit_msgs.msg import (
     BoundingVolume,
+    CollisionObject,
     Constraints,
     JointConstraint,
     MoveItErrorCodes,
@@ -48,6 +46,7 @@ from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import Header
 
 from .srdf import SrdfInfo, parse_srdf
+from workspace import ExecutionPolicy, snapshot, table_box
 
 logger = logging.getLogger("moveit-api.interface")
 
@@ -117,11 +116,12 @@ class PlanResult:
     planning_time: Optional[float] = None
     joint_names: list[str] = field(default_factory=list)
     points: list[TrajectoryPoint] = field(default_factory=list)
+    plan_id: Optional[str] = None
 
 
 class MoveItInterface:
     """
-    Singolo punto di accesso a MoveIt per l'app Flask — SOLO pianificazione.
+    Singolo punto di accesso a MoveIt per l'app Flask.
 
     - discover(): legge l'SRDF dal nodo move_group e ricava group/eef di default.
     - plan_joint / plan_named / plan_pose: sincroni, bloccano il thread Flask
@@ -149,7 +149,11 @@ class MoveItInterface:
         self._discovery_lock = threading.Lock()
 
         self._planning_lock = threading.Lock()
+        self.policy = ExecutionPolicy(os.getenv('MOVEIT_EXECUTOR', 'cobot'), bool(os.getenv('ROBOT_STATE_URL')),
+                                      float(os.getenv('MOVEIT_PLAN_TTL', '60')))
+        self._execute_client = ActionClient(node, ExecuteTrajectory, f'{self._ns}/execute_trajectory') if self.policy.mode == 'ros' else None
         self._current_goal_handle = None
+        self._cancel_requested = threading.Event()
         self._current_operation: Optional[str] = None
 
         self._joint_state_lock = threading.Lock()
@@ -286,30 +290,32 @@ class MoveItInterface:
             "busy": self.is_busy,
             "current_operation": self._current_operation,
             "discovery_error": self._discovery_error,
-            "mode": "planner_only",
+            'mode': self.policy.mode,
+            'target': ('simulator' if os.getenv('ROBOT_STATE_URL') else 'cobot') if self.policy.mode == 'cobot' else (
+                'disabled' if self.policy.mode == 'none' else ('ROS fake' if os.getenv('USE_FAKE_HARDWARE', 'true') == 'true' else 'ROS hardware')),
         }
 
-    def _external_arm_state(self) -> Optional[dict[str, float]]:
+    def _external_state(self):
         """Stato articolare del robot simulato (ROBOT_STATE_URL), se configurato.
 
         Con il simulatore cobot-sim il robot "vero" è lui, non il fake hardware di
         questo container: lo stato di partenza della pianificazione si legge da lì.
         """
         url = os.getenv("ROBOT_STATE_URL")
+        bounds = os.getenv('SIM_TABLE_BOUNDS', '0.15,1.0,-0.8,0.8,0.05')
         if not url:
-            return None
+            z = os.getenv('MOVEIT_TABLE_Z')
+            return None, table_box(float(z), bounds) if z else None
         try:
             with urllib.request.urlopen(url, timeout=1.5) as response:
-                q = json.load(response).get("q")
+                data = json.load(response)
+            joints, z = snapshot(data)
+            return joints, table_box(z, data['table_bounds'])
         except Exception as exc:
-            logger.warning("ROBOT_STATE_URL non raggiungibile (%s): uso lo stato ROS", exc)
-            return None
-        if not q or len(q) != 7:
-            return None
-        return {f"fr3_joint{i + 1}": float(v) for i, v in enumerate(q)}
+            raise MoveItNotReadyError(f'Stato simulatore non disponibile: {exc}') from exc
 
     def latest_joint_state(self) -> Optional[dict[str, Any]]:
-        external = self._external_arm_state()
+        external, _ = self._external_state()
         if external is not None:
             return {
                 "name": list(external.keys()),
@@ -479,15 +485,32 @@ class MoveItInterface:
         )
 
     def cancel(self) -> bool:
-        """Annulla una pianificazione in corso (non c'è nessuna esecuzione da fermare)."""
+        """Richiede l'annullamento dell'azione ROS in corso."""
+        self._cancel_requested.set()
         goal_handle = self._current_goal_handle
         if goal_handle is None:
             return False
         cancel_future = goal_handle.cancel_goal_async()
         done_event = threading.Event()
         cancel_future.add_done_callback(lambda _f: done_event.set())
-        done_event.wait(self._service_timeout_sec)
-        return True
+        return done_event.wait(self._service_timeout_sec) and bool(cancel_future.result().goals_canceling)
+
+    def execute(self, plan_id):
+        if self._execute_client is None:
+            raise PermissionError('Esecuzione ROS disabilitata')
+        if not self._planning_lock.acquire(blocking=False):
+            raise PlanningBusyError('MoveIt occupato')
+        try:
+            self._cancel_requested.clear()
+            if not self._execute_client.wait_for_server(timeout_sec=self._service_timeout_sec):
+                raise MoveItNotReadyError('ExecuteTrajectory non disponibile')
+            trajectory = self.policy.take(plan_id)
+            self._current_operation = 'execute_trajectory'
+            result, _ = self._send_goal_sync(ExecuteTrajectory.Goal(trajectory=trajectory), client=self._execute_client)
+            return result.error_code.val
+        finally:
+            self._current_operation = self._current_goal_handle = None
+            self._planning_lock.release()
 
     def get_fk_pose(self, link_name: Optional[str] = None) -> dict[str, Any]:
         group = self.default_group()
@@ -503,7 +526,7 @@ class MoveItInterface:
             raise MoveItNotReadyError(f"servizio {self._ns}/compute_fk non disponibile")
 
         request = GetPositionFK.Request()
-        request.header = Header(frame_id="")
+        request.header = Header(frame_id='fr3_link0')
         request.fk_link_names = [link_name]
         request.robot_state = RobotState(
             joint_state=JointState(
@@ -549,18 +572,40 @@ class MoveItInterface:
         operation_name: str,
         start_joint_positions: Optional[dict[str, float]] = None,
     ) -> PlanResult:
+        if not 0 < speed_factor <= 1 or not 0 < planning_time <= 120:
+            raise ValueError('Attesi 0 < speed_factor <= 1 e 0 < planning_time <= 120 s')
         if not self._planning_lock.acquire(blocking=False):
             raise PlanningBusyError("un'altra richiesta di pianificazione è già in corso")
 
         try:
+            self._cancel_requested.clear()
             if not self._move_action_client.wait_for_server(timeout_sec=self._service_timeout_sec):
                 raise MoveItNotReadyError(f"action {self._ns}/move_action non disponibile")
 
+            self.policy.store(None)
             goal = MoveGroup.Goal()
             goal.request.group_name = group
             goal.request.goal_constraints = goal_constraints
-            if not start_joint_positions:
-                start_joint_positions = self._external_arm_state()
+            external, table = self._external_state()
+            if external:
+                if start_joint_positions and any(
+                    name in external and not math.isclose(value, external[name], abs_tol=.01)
+                    for name, value in start_joint_positions.items()
+                ):
+                    raise ValueError('Stato simulatore diverso dallo start richiesto: ripianificare')
+                start_joint_positions = {**external, **(start_joint_positions or {})}
+            scene = goal.planning_options.planning_scene_diff
+            scene.is_diff = True
+            scene.robot_state.is_diff = True
+            if table:
+                center, size = table
+                obj = CollisionObject(id='sim_worktable', header=Header(frame_id='fr3_link0'))
+                obj.pose.orientation.w = 1.0
+                obj.operation = CollisionObject.ADD
+                obj.primitives = [SolidPrimitive(type=SolidPrimitive.BOX, dimensions=size)]
+                obj.primitive_poses = [Pose(position=Point(x=center[0], y=center[1], z=center[2]),
+                                            orientation=Quaternion(w=1.0))]
+                scene.world.collision_objects = [obj]
             if start_joint_positions:
                 goal.request.start_state = RobotState(
                     joint_state=JointState(
@@ -582,8 +627,7 @@ class MoveItInterface:
             goal.planning_options.plan_only = True
 
             self._current_operation = operation_name
-            result, goal_handle = self._send_goal_sync(goal)
-            self._current_goal_handle = goal_handle
+            result, _ = self._send_goal_sync(goal)
 
             error_val = result.error_code.val
             joint_trajectory = result.planned_trajectory.joint_trajectory
@@ -604,41 +648,38 @@ class MoveItInterface:
                 planning_time=getattr(result, "planning_time", None),
                 joint_names=list(joint_trajectory.joint_names),
                 points=points,
+                plan_id=self.policy.store(result.planned_trajectory) if points and error_val == MoveItErrorCodes.SUCCESS else None,
             )
         finally:
             self._current_goal_handle = None
             self._current_operation = None
             self._planning_lock.release()
 
-    def _send_goal_sync(self, goal_msg: MoveGroup.Goal, timeout_sec: float = 120.0):
-        send_future = self._move_action_client.send_goal_async(goal_msg)
+    def _send_goal_sync(self, goal_msg, timeout_sec: float = 120.0, client=None):
+        if self._cancel_requested.is_set():
+            raise RuntimeError('Azione annullata prima dell’invio')
+        send_future = (client or self._move_action_client).send_goal_async(goal_msg)
         sent_event = threading.Event()
-        box: dict[str, Any] = {}
-
-        def _on_sent(fut):
-            box["goal_handle"] = fut.result()
-            sent_event.set()
-
-        send_future.add_done_callback(_on_sent)
-        if not sent_event.wait(timeout_sec):
+        send_future.add_done_callback(lambda _: sent_event.set())
+        if not sent_event.wait(self._service_timeout_sec):
+            send_future.add_done_callback(lambda f: f.result().cancel_goal_async() if not f.exception() and f.result().accepted else None)
             raise TimeoutError("timeout nell'invio del goal a move_group")
 
-        goal_handle = box["goal_handle"]
+        goal_handle = send_future.result()
         if not goal_handle.accepted:
             raise RuntimeError("goal rifiutato da move_group")
 
+        self._current_goal_handle = goal_handle
+        if self._cancel_requested.is_set():
+            goal_handle.cancel_goal_async()
         result_future = goal_handle.get_result_async()
         result_event = threading.Event()
-
-        def _on_result(fut):
-            box["result"] = fut.result().result
-            result_event.set()
-
-        result_future.add_done_callback(_on_result)
+        result_future.add_done_callback(lambda _: result_event.set())
         if not result_event.wait(timeout_sec):
+            self.cancel()
             raise TimeoutError("timeout in attesa del risultato da move_group")
 
-        return box["result"], goal_handle
+        return result_future.result().result, goal_handle
 
     def _call_service_sync(self, client, request, timeout_sec: Optional[float] = None):
         timeout_sec = timeout_sec or self._service_timeout_sec

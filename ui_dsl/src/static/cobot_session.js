@@ -190,7 +190,18 @@
     async stop() {
       if (stopBtn) stopBtn.disabled = true;
       try {
-        const { ok, data } = await call('POST', 'api/robot/stop');
+        // A native MoveIt goal is owned by ROS, not by the pylibfranka session.
+        const [cobot, ros] = await Promise.allSettled([
+          call('POST', 'api/robot/stop'),
+          window.fetch('/moveit-proxy/moveit/cancel', {method:'POST'}).then(r => r.json()),
+        ]);
+        if (ros.status === 'fulfilled' && ros.value.cancelled) {
+          showState('error', 'Annullamento ROS accettato. Verificare lo stato del robot.');
+          window.dispatchEvent(new CustomEvent('cobot-stop', {detail: {ok:true, cancelled:true}}));
+          return {ok:true, data:ros.value};
+        }
+        if (cobot.status === 'rejected') throw cobot.reason;
+        const { ok, data } = cobot.value;
         const text = !ok ? (data.error || 'STOP non riuscito')
           : (data.stop_requested ? 'STOP inviato: robot in ERROR_LOCKED, serve il recovery' : (data.message || 'Nessuna operazione in corso'));
         showState('error', text);

@@ -54,7 +54,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN python3 -m pip install --no-cache-dir -r requirements.txt
 
-COPY app.py .
+COPY app.py workspace.py ./
 COPY routes.py .
 COPY moveit_client ./moveit_client
 COPY entrypoint.sh .

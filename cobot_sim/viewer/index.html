@@ -55,7 +55,7 @@ scene.add(grid);
 scene.add(new THREE.AxesHelper(0.2));
 
 const plane = new THREE.Mesh(
-  new THREE.PlaneGeometry(1.2, 1.2),
+  new THREE.PlaneGeometry(1, 1),
   new THREE.MeshBasicMaterial({ color: 0xffb300, transparent: true, opacity: 0.28, side: THREE.DoubleSide }));
 plane.visible = false;
 scene.add(plane);
@@ -151,7 +151,10 @@ async function poll() {
     if (s.contact_z === null || s.contact_z === undefined) {
       plane.visible = false; $('surface').textContent = 'none';
     } else {
-      plane.visible = true; plane.position.set(0.4, 0, s.contact_z);
+      const [xmin,xmax,ymin,ymax] = s.table_bounds;
+      plane.visible = true;
+      plane.scale.set(xmax-xmin, ymax-ymin, 1);
+      plane.position.set((xmin+xmax)/2, (ymin+ymax)/2, s.contact_z);
       $('surface').textContent = 'z = ' + s.contact_z.toFixed(3) + ' m';
     }
   } catch (e) { $('mode').textContent = 'offline'; }

@@ -19,7 +19,8 @@ class WorkspaceTests(unittest.TestCase):
             policy.take(old)
 
     def test_sim_table(self):
-        joints, z = snapshot(dict(q=list(range(7)), contact_z=.23, age_sec=.05))
+        joints, z = snapshot(dict(q=list(range(7)), contact_z=.23, age_sec=.05, gripper_width=.06))
+        self.assertEqual(joints['fr3_finger_joint1'], .03)
         self.assertEqual(joints['fr3_joint7'], 6)
         center, size = table_box(z, '.2,.8,-.4,.4,.05')
         self.assertAlmostEqual(center[2] + size[2]/2, .23)

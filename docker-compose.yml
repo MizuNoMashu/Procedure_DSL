@@ -37,7 +37,7 @@ services:
 
   cobot:
     build:
-      context: ./cobot
+      context: ${COBOT_DIR:-./cobot}
       dockerfile: Dockerfile
     container_name: procedure-cobot
     # libfranka's real-time FCI UDP traffic requires the host network.
@@ -78,6 +78,14 @@ services:
       # con il simulatore: ROBOT_STATE_URL=http://cobot-sim:8090/state (pianifica dallo stato del simulatore)
 
       ROBOT_STATE_URL: ${ROBOT_STATE_URL:-}
+      SIM_TABLE_BOUNDS: ${SIM_TABLE_BOUNDS:-0.15,1.0,-0.8,0.8,0.05}
+      MOVEIT_TABLE_Z: ${MOVEIT_TABLE_Z:-}
+      MOVEIT_EXECUTOR: ${MOVEIT_EXECUTOR:-cobot}
+      MOVEIT_PLAN_TTL: ${MOVEIT_PLAN_TTL:-60}
+      MOVEIT_GROUP_NAME: ${MOVEIT_GROUP_NAME:-}
+      MOVEIT_EEF_LINK: ${MOVEIT_EEF_LINK:-}
+      MOVEIT_NS: ${MOVEIT_NS:-}
+      MOVEIT_RVIZ: ${MOVEIT_RVIZ:-false}
 
     privileged: true
 
@@ -131,12 +139,15 @@ services:
     build:
       context: .
       dockerfile: cobot_sim/Dockerfile
+      additional_contexts:
+        controller: ${COBOT_DIR:-./cobot}
     container_name: procedure-cobot-sim
     environment:
       - PORT=5001
       - ROS_DOMAIN_ID=${SIM_ROS_DOMAIN_ID:-20}
       - SIM_SPEED=${SIM_SPEED:-1}
       - SIM_CONTACT_Z=${SIM_CONTACT_Z:-}
+      - SIM_TABLE_BOUNDS=${SIM_TABLE_BOUNDS:-0.15,1.0,-0.8,0.8,0.05}
     ports:
       - "5001:5001"
       - "8090:8090"

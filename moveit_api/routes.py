@@ -1,19 +1,12 @@
 """
-Endpoint REST per la sola pianificazione di traiettorie MoveIt.
-
-Questo servizio non attua nulla: ogni endpoint /moveit/plan-* chiede a
-move_group di pianificare (IK + collision checking + OMPL) con
-plan_only=True e restituisce la traiettoria calcolata (waypoint articolari
-+ timing). L'esecuzione sul robot resta interamente a carico del servizio
-'cobot'. Una sola richiesta di pianificazione alla volta (lock non
-bloccante -> 409 se occupato).
+Pianificazione e, solo in modalità ros, esecuzione esplicita dell'ultimo piano.
 """
 
 from __future__ import annotations
 
 from flask import Blueprint, jsonify, request
 
-from moveit_client.interface import MoveItNotReadyError, PlanningBusyError
+from moveit_client.interface import MoveItNotReadyError, PlanningBusyError, error_code_name, MoveItErrorCodes
 
 moveit_bp = Blueprint("moveit", __name__, url_prefix="/moveit")
 
@@ -40,6 +33,8 @@ def _plan_result_response(result):
     status_code = 200 if result.success else 422
     return jsonify({
         "success": result.success,
+        'plan_id': result.plan_id,
+        'executor': _interface.policy.mode,
         "error_code": result.error_code,
         "error_name": result.error_name,
         "planning_time": result.planning_time,
@@ -77,7 +72,10 @@ def status():
 def state():
     if _interface is None or not _interface.is_ready:
         return _not_ready()
-    joint_state = _interface.latest_joint_state()
+    try:
+        joint_state = _interface.latest_joint_state()
+    except MoveItNotReadyError as exc:
+        return jsonify({'error': str(exc)}), 503
     if joint_state is None:
         return jsonify({"error": "nessun /joint_states ricevuto ancora"}), 503
     return jsonify({"joint_state": joint_state, "busy": _interface.is_busy}), 200
@@ -138,7 +136,9 @@ def plan_joint():
         )
     except PlanningBusyError:
         return _busy()
-    except (MoveItNotReadyError, ValueError) as exc:
+    except MoveItNotReadyError as exc:
+        return jsonify({'error': str(exc)}), 503
+    except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:  # noqa: BLE001
         return jsonify({"error": str(exc)}), 500
@@ -178,7 +178,9 @@ def plan_named():
         )
     except PlanningBusyError:
         return _busy()
-    except (MoveItNotReadyError, ValueError) as exc:
+    except MoveItNotReadyError as exc:
+        return jsonify({'error': str(exc)}), 503
+    except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:  # noqa: BLE001
         return jsonify({"error": str(exc)}), 500
@@ -235,7 +237,9 @@ def plan_pose():
         )
     except PlanningBusyError:
         return _busy()
-    except (MoveItNotReadyError, ValueError) as exc:
+    except MoveItNotReadyError as exc:
+        return jsonify({'error': str(exc)}), 503
+    except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:  # noqa: BLE001
         return jsonify({"error": str(exc)}), 500
@@ -243,9 +247,28 @@ def plan_pose():
     return _plan_result_response(result)
 
 
+@moveit_bp.post('/execute')
+def execute():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get('plan_id'), str):
+        return jsonify(error='plan_id richiesto'), 400
+    try:
+        code = _interface.execute(body['plan_id'])
+    except PermissionError as exc:
+        return jsonify(error=str(exc)), 403
+    except (PlanningBusyError, ValueError) as exc:
+        return jsonify(error=str(exc)), 409
+    except TimeoutError as exc:
+        return jsonify(error=str(exc)), 504
+    except RuntimeError as exc:
+        return jsonify(error=str(exc)), 503
+    success = code == MoveItErrorCodes.SUCCESS
+    return jsonify(success=success, error_name=error_code_name(code), error_code=code), 200 if success else 422
+
+
 @moveit_bp.route("/cancel", methods=["POST"])
 def cancel():
-    """Annulla una richiesta di pianificazione in corso (non c'è nessuna esecuzione da fermare)."""
+    """Richiede l'annullamento del goal ROS attivo."""
     if _interface is None:
         return _not_ready()
     cancelled = _interface.cancel()

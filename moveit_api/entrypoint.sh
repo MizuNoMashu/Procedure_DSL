@@ -10,6 +10,15 @@ set -u
 FRANKA_ROBOT_IP="${FRANKA_ROBOT_IP:-172.16.0.3}"
 USE_FAKE_HARDWARE="${USE_FAKE_HARDWARE:-true}"
 LOAD_GRIPPER="${LOAD_GRIPPER:-true}"
+if [[ "${USE_FAKE_HARDWARE}" != true && "${USE_FAKE_HARDWARE}" != false ]]; then
+    echo 'USE_FAKE_HARDWARE deve essere true o false' >&2
+    exit 1
+fi
+if [[ "${USE_FAKE_HARDWARE}" == false && ( "${MOVEIT_EXECUTOR:-cobot}" == cobot || -n "${ROBOT_STATE_URL:-}" ) ]]; then
+    echo 'Usare USE_FAKE_HARDWARE=true con esecutore cobot o simulatore esterno: una sola connessione FCI.' >&2
+    exit 1
+fi
+launch_args=("namespace:=${MOVEIT_NS:-}" "use_rviz:=${MOVEIT_RVIZ:-false}")
 
 shutdown() {
     echo "Arresto MoveIt API..."
@@ -32,6 +41,7 @@ if [[ "${USE_FAKE_HARDWARE}" == "true" ]]; then
 
     ros2 launch franka_fr3_moveit_config moveit.launch.py \
         robot_ip:=dont-care \
+        "${launch_args[@]}" \
         use_fake_hardware:=true \
         load_gripper:="${LOAD_GRIPPER}" &
 
@@ -45,6 +55,7 @@ else
 
     ros2 launch franka_fr3_moveit_config moveit.launch.py \
         robot_ip:="${FRANKA_ROBOT_IP}" \
+        "${launch_args[@]}" \
         use_fake_hardware:=false \
         load_gripper:="${LOAD_GRIPPER}" &
 fi

@@ -205,7 +205,7 @@ def cobot_proxy(path):
 
 @api_ui_bp.route('/moveit-proxy/<path:path>', methods=['GET', 'POST'])
 def moveit_proxy(path):
-    """Transparent proxy to the moveit_api service (planning only — see moveit_api/README.md)."""
+    """Transparent proxy to the MoveIt API."""
     url = f'{_MOVEIT_URL}/{path}'
     try:
         resp = _requests.request(
@@ -213,7 +213,7 @@ def moveit_proxy(path):
             url=url,
             json=request.get_json(silent=True) if request.method == 'POST' else None,
             params=request.args,
-            timeout=30,
+            timeout=145 if path in ('moveit/execute', 'moveit/plan-joint', 'moveit/plan-pose', 'moveit/plan-named') else 30,
         )
         return resp.content, resp.status_code, {'Content-Type': resp.headers.get('Content-Type', 'application/json')}
     except _requests.exceptions.ConnectionError:

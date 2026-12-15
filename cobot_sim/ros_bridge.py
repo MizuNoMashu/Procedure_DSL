@@ -14,6 +14,7 @@ import json
 import os
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import rclpy
@@ -89,6 +90,8 @@ def make_handler(bridge):
             if path == "/state":
                 with bridge._lock:
                     snap = dict(bridge._latest or {})
+                    if snap:
+                        snap['age_sec'] = time.monotonic() - bridge._received_at
                 if not snap:
                     return self._send(b"{}", "application/json")
                 snap["contact_z"] = contact_z()
@@ -128,6 +131,7 @@ class SimBridge(Node):
             try:
                 with self._lock:
                     self._latest = json.loads(data)
+                    self._received_at = time.monotonic()
             except ValueError:
                 pass
 

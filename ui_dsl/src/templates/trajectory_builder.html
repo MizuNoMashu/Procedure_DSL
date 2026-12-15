@@ -443,9 +443,9 @@
     const num = (key, fallback) => Number.isFinite(p[key]) ? p[key] : fallback;
     switch (step.type) {
       case 'moveit_pose':
-        return `<p class="hint">Pianifica la posa con MoveIt (metri e radianti), poi esegue i waypoint calcolati.</p><div class="step-fields">${field('x','X (m)',num('x',0.4),{step:0.001})}${field('y','Y (m)',num('y',0),{step:0.001})}${field('z','Z (m)',num('z',0.4),{step:0.001})}${field('roll','Roll (rad)',num('roll',defaultRoll()))}${field('pitch','Pitch (rad)',num('pitch',0))}${field('yaw','Yaw (rad)',num('yaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}${field('segment_duration','Secondi per waypoint',num('segment_duration',0.7),{min:0.5,max:30,step:0.1})}</div>`;
+        return `<p class="hint">Esecuzione continua con i tempi di MoveIt.</p><div class="step-fields">${field('x','X (m)',num('x',0.4),{step:0.001})}${field('y','Y (m)',num('y',0),{step:0.001})}${field('z','Z (m)',num('z',0.4),{step:0.001})}${field('roll','Roll (rad)',num('roll',defaultRoll()))}${field('pitch','Pitch (rad)',num('pitch',0))}${field('yaw','Yaw (rad)',num('yaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}</div>`;
       case 'moveit_joint':
-        return `<p class="hint">Pianifica verso i 7 target articolari usando lo stato reale attuale come start.</p>${jointFields('q', JOINT_LABELS.map((_, i) => num(`q${i}`, [0,-0.785,0,-2.356,0,1.571,0.785][i])))}<div class="step-fields">${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}${field('segment_duration','Secondi per waypoint',num('segment_duration',0.7),{min:0.5,max:30,step:0.1})}</div>`;
+        return `<p class="hint">Pianifica dallo stato attuale ed esegue con i tempi di MoveIt.</p>${jointFields('q', JOINT_LABELS.map((_, i) => num(`q${i}`, [0,-0.785,0,-2.356,0,1.571,0.785][i])))}<div class="step-fields">${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}</div>`;
       case 'cartesian_pose':
         return `<p class="hint">Comando diretto /api/motion-cartesian/move: posa assoluta TCP.</p><div class="step-fields">${field('x','X (m)',num('x',0.4),{step:0.001})}${field('y','Y (m)',num('y',0),{step:0.001})}${field('z','Z (m)',num('z',0.4),{step:0.001})}${field('roll','Roll (rad)',num('roll',defaultRoll()))}${field('pitch','Pitch (rad)',num('pitch',0))}${field('yaw','Yaw (rad)',num('yaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}${field('tolerance','Tolleranza posizione (m)',num('tolerance',0.01),{min:0.001})}${field('orientation_tolerance','Tolleranza orientamento (rad)',num('orientation_tolerance',0.05),{min:0.001})}</div>`;
       case 'cartesian_relative':
@@ -615,14 +615,13 @@
     const trajectory = plan.data.trajectory;
     const points = trajectory && trajectory.points;
     if (!Array.isArray(points) || points.length === 0) throw new Error('MoveIt ha restituito una traiettoria vuota.');
-    const names = trajectory.joint_names || [];
-    if (!FR3_JOINT_NAMES.every(name => names.includes(name))) throw new Error(`Ordine/nomi giunti MoveIt incompatibili: ${names.join(', ')}`);
-    const waypoints = points.map(point => FR3_JOINT_NAMES.map(name => point.positions[names.indexOf(name)]));
+    if (plan.data.executor !== 'cobot') throw new Error('Il builder richiede MOVEIT_EXECUTOR=cobot');
+    const duration = points.at(-1).time_from_start;
     const operationStartedAt = Date.now();
-    const execution = await cobot('POST', 'api/motion/execute-trajectory', { waypoints, speed_factor: params.speed_factor, segment_duration: params.segment_duration });
+    const execution = await cobot('POST', 'api/motion/execute-timed', trajectory);
     if (!execution.ok) throw new Error(execution.data.error || 'Cobot ha rifiutato la traiettoria.');
-    await waitForCobotIdle(trajectoryTimeoutMs(points.length, params.segment_duration, execution.data.precheck_timeout_sec), operationStartedAt);
-    return `${points.length} waypoint eseguiti (${params.segment_duration} s/waypoint)`;
+    await waitForCobotIdle(trajectoryTimeoutMs(1, duration, execution.data.precheck_timeout_sec), operationStartedAt);
+    return `${points.length} punti MoveIt in ${duration.toFixed(2)} s`;
   }
   async function executeGripper(step, params) {
     const paths = {

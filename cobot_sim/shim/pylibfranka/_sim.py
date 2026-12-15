@@ -23,7 +23,7 @@ import time as _std_time
 
 import numpy as np
 
-from ._scene import PRESETS, Scene
+from ._scene import PRESETS, Scene, on_table
 
 try:  # con eventlet monkey-patched i loop di controllo devono dormire "per davvero"
     from eventlet.patcher import original as _original
@@ -201,6 +201,10 @@ class SimCore:
         self.config_file = os.getenv("SIM_CONFIG_FILE", "/tmp/cobot_sim_config.json")
         self._config_mtime = None
         self.contact_z = os.getenv("SIM_CONTACT_Z")
+        self.table_bounds = tuple(map(float, os.getenv('SIM_TABLE_BOUNDS', '0.15,1.0,-0.8,0.8,0.05').split(',')))
+        xmin, xmax, ymin, ymax, thickness = self.table_bounds
+        if not np.isfinite(self.table_bounds).all() or xmin >= xmax or ymin >= ymax or thickness <= 0:
+            raise ValueError('SIM_TABLE_BOUNDS non valido')
         self.contact_z = float(self.contact_z) if self.contact_z not in (None, "") else None
         self.ik_damping = _env_float("SIM_IK_DAMPING", 1e-6)
         self.contact_k = _env_float("SIM_CONTACT_STIFFNESS", 3000.0)
@@ -344,9 +348,9 @@ class SimCore:
         pose, jac = self.ee_pose_and_jacobian(self.q)
         wrench = np.zeros(6)
         if self.scene.enabled:
-            wrench = self.scene.contact(pose, jac, self.dq, dt, self.contact_z)
+            wrench = self.scene.contact(pose, jac, self.dq, dt, self.contact_z, self.table_bounds)
             self._prev_ee_z = None
-        elif self.contact_z is not None:
+        elif self.contact_z is not None and on_table(pose[:3, 3], self.table_bounds):
             z = pose[2, 3]
             vz = 0.0 if self._prev_ee_z is None else (z - self._prev_ee_z) / dt
             self._prev_ee_z = z
@@ -444,6 +448,7 @@ class SimCore:
             pose, _ = self.ee_pose_and_jacobian(self.q)
             return {
                 "q": self.q.tolist(),
+                'table_bounds': list(self.table_bounds),
                 "gripper_width": float(self.gripper_width),
                 "ee": pose[:3, 3].tolist(),
                 "ee_rot": pose[:3, :3].reshape(-1).tolist(),
