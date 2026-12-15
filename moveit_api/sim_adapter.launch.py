@@ -1,4 +1,5 @@
 """MoveIt planning on a simulator host without building the Franka FCI driver."""
+import json
 import os
 from pathlib import Path
 
@@ -16,11 +17,25 @@ def generate_launch_description():
             or os.environ.get('MOVEIT_EXECUTOR') not in ('cobot', 'none')):
         raise RuntimeError('Adapter riservato a compose.sim.yaml con esecutore cobot o none')
     model = Path(get_package_share_directory('franka_description')) / 'robots/fr3'
+    limits = json.loads(Path('/app/controller_limits.json').read_text())
 
     def description(kind):
-        xml = xacro.process_file(str(model / f'fr3.{kind}.xacro'),
-                                 mappings={'hand': 'true', 'ee_id': 'franka_hand'}).toxml()
-        return ParameterValue(xml, value_type=str)
+        doc = xacro.process_file(str(model / f'fr3.{kind}.xacro'),
+                                 mappings={'hand': 'true', 'ee_id': 'franka_hand'})
+        if kind == 'urdf':
+            joints = {j.getAttribute('name'): j for j in doc.getElementsByTagName('joint')
+                      if j.getAttribute('type') == 'revolute'}
+            for i in range(7):
+                joint = joints[f'fr3_joint{i+1}']
+                bound = joint.getElementsByTagName('limit')[0]
+                for key, clamp in [('lower', max), ('upper', min), ('velocity', min)]:
+                    value = clamp(float(bound.getAttribute(key)), limits[key][i])
+                    bound.setAttribute(key, str(value))
+                    if key != 'velocity':
+                        for safety in joint.getElementsByTagName('safety_controller'):
+                            attr = f'soft_{key}_limit'
+                            safety.setAttribute(attr, str(clamp(float(safety.getAttribute(attr)), value)))
+        return ParameterValue(doc.toxml(), value_type=str)
 
     parameters = {
         'robot_description': description('urdf'),
@@ -31,7 +46,7 @@ def generate_launch_description():
             'kinematics_solver_search_resolution': 0.005,
         }},
         'robot_description_planning': {'joint_limits': {
-            f'fr3_joint{i}': {'has_acceleration_limits': True, 'max_acceleration': 8.0}
+            f'fr3_joint{i}': {'has_acceleration_limits': True, 'max_acceleration': limits['acceleration'][i-1]}
             for i in range(1, 8)
         }},
         'allow_trajectory_execution': False,

@@ -37,6 +37,6 @@ if __name__ == '__main__':
         try:
             api('plan-joint', {'joint_positions': {**target, 'fr3_joint6': .51}, 'planning_time': 1})
         except HTTPError as exc:
-            assert exc.code == 422, exc
+            assert exc.code == 400 and 'fr3_joint6' in json.load(exc)['error'], exc
         else:
             raise AssertionError('MoveIt accepted an out-of-range joint 6')

@@ -143,6 +143,12 @@ class MoveItInterface:
         self._default_group_override = default_group_override
         self._default_eef_link_override = default_eef_link_override
         self._service_timeout_sec = service_timeout_sec
+        self._sim_bounds = {}
+        if os.getenv('MOVEIT_SIM_ADAPTER') == 'true':
+            with open('/app/controller_limits.json') as handle:
+                limits = json.load(handle)
+            self._sim_bounds = {f'fr3_joint{i}': pair for i, pair in
+                                enumerate(zip(limits['lower'], limits['upper']), 1)}
 
         self._srdf: Optional[SrdfInfo] = None
         self._discovery_error: Optional[str] = None
@@ -363,6 +369,11 @@ class MoveItInterface:
 
         constraints = Constraints()
         for joint_name, position in joint_positions.items():
+            # MoveIt can otherwise silently clamp a goal to the URDF boundary.
+            if joint_name in self._sim_bounds:
+                lower, upper = self._sim_bounds[joint_name]
+                if not lower <= position <= upper:
+                    raise ValueError(f'{joint_name}: target {position} rad fuori da [{lower}, {upper}] rad')
             constraints.joint_constraints.append(
                 JointConstraint(
                     joint_name=joint_name,

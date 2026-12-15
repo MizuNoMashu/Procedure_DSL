@@ -15,4 +15,7 @@ COPY requirements.txt .
 RUN python3 -m pip install --no-cache-dir -r requirements.txt
 COPY app.py routes.py workspace.py task_lease.py sim_adapter.launch.py ./
 COPY moveit_client ./moveit_client
+# Export the limits from the same controller revision used by cobot-sim.
+COPY export_sim_limits.py ./
+RUN PYTHONPATH=/opt/sim/shim:/srv/src SIM_PUBLISH_HZ=0 python3 export_sim_limits.py
 ENTRYPOINT ["/bin/bash", "-ec", "source /opt/ros/humble/setup.bash && source /ws/install/setup.bash && exec ros2 launch /app/sim_adapter.launch.py"]
