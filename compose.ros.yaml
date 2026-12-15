@@ -2,6 +2,8 @@ services:
   ui:
     environment:
       MOVEIT_SERVICE_URL: http://host.docker.internal:5000
+      COBOT_SERVICE_URL: http://host.docker.internal:5001
+      SIM_SERVICE_URL: ''
   cobot:
     environment:
       - COBOT_ENABLE_MOVEIT_DELEGATION=true
@@ -12,6 +14,7 @@ services:
     environment:
       FRANKA_ROBOT_IP: ${FRANKA_ROBOT_IP:-172.16.0.2}
       USE_FAKE_HARDWARE: "false"
+      ROBOT_STATE_URL: ''
       MOVEIT_EXECUTOR: ros
       MOVEIT_DRIVER_LAZY: "true"
       COBOT_DELEGATION_URL: http://127.0.0.1:5001/api/robot/moveit-lease

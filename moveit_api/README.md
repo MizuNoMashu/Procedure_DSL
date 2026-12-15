@@ -5,7 +5,7 @@
 Dalla radice di Procedure_DSL, con Docker Compose ≥ 2.24.4 e BuildKit:
 
 ```sh
-./sim.sh
+./start.sh sim
 ```
 
 Lo script sceglie in base all'architettura del motore Docker. Su x86-64 usa `docker-compose.yml` + `compose.sim.yaml`. Su ARM64 aggiunge `compose.sim.arm64.yaml`: MoveIt Humble nativo con OMPL e KDL, URDF e SRDF del simulatore, senza driver FCI. Usa il dominio ROS del simulatore per `/joint_states` e legge lo stato iniziale e il tavolo via HTTP. L'esecutore è Cobot simulato (`MOVEIT_EXECUTOR=cobot`); `none` permette solo il calcolo. Non è una simulazione del passaggio FCI fisico. L'avvio hardware Linux con `compose.ros.yaml` resta separato.
@@ -44,9 +44,10 @@ Se `/moveit/status` indica `cobot_handoff: true`, la dashboard offre anche punto
 Nel [Trajectory Builder](http://localhost:8000/trajectory-builder) ogni passo MoveIt pianifica dallo stato letto al momento di eseguirlo. **Automatico** usa ROS con delega oppure il controller temporizzato Cobot nel simulatore. Per singolo passo puoi selezionare anche tempi MoveIt via Cobot, Fly o punto-punto. I passi diretti e il gripper richiedono Cobot pronto. Il Pick & Place usa la scelta automatica. Se il piano scade, il passaggio FCI fallisce, arriva STOP o manca conferma del movimento, la sequenza si interrompe. Tenere aperta la pagina durante la sequenza.
 
 ```sh
-COBOT_DIR=../../cobot_franka/cobot-assembly-components/cobot FRANKA_ROBOT_IP=172.16.0.2 \
-  docker compose -f docker-compose.yml -f compose.ros.yaml up --no-deps --build -d ui cobot moveit
+./start.sh real
 ```
+
+Configurare `COBOT_DIR` e `FRANKA_ROBOT_IP` nella `.env` della macchina Linux. Con la delega, **Cobot · tempi MoveIt** restituisce la FCI a Cobot e gli invia il piano temporizzato, come **Esegui piano** in simulazione. **Esegui con MoveIt** usa invece il driver ROS nativo.
 
 `compose.ros.yaml` mette MoveIt sulla rete host, necessaria per il traffico FCI, abilita la delega interna Cobot→MoveIt e imposta `USE_FAKE_HARDWARE=false`. L'API MoveIt è disponibile sull'host a `http://localhost:5000`, Cobot a `http://localhost:5001` e UI a `http://localhost:8000`. Connettere il robot dalla dashboard prima di inviare un piano. Se il piano non viene eseguito, la lease scade secondo `MOVEIT_PLAN_TTL` (default 60 secondi). Se l'esecuzione va in timeout o il suo esito è incerto, la FCI resta a MoveIt: verificare che il robot sia fermo prima di chiamare manualmente `POST /moveit/release`.
 

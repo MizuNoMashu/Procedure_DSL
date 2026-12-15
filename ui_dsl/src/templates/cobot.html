@@ -627,6 +627,7 @@
           <div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap">
             <button class="primary" onclick="planMoveItPose()">Plan</button>
             <button class="primary" id="mv-timed-btn" disabled onclick="executePlan(false)">Esegui piano</button>
+            <button id="mv-cobot-timed-btn" hidden disabled onclick="executePlan(false,true)">Cobot · tempi MoveIt</button>
             <button id="mv-cancel-ros" hidden onclick="cancelRos()">Annulla azione ROS</button>
             <button class="primary" id="mv-execute-btn" style="background:#1a5c1a;border-color:#1a5c1a" disabled onclick="executePlannedTrajectory()" title="Si ferma a ogni waypoint (stop-and-go)">Execute point-to-point</button>
             <button class="primary" id="mv-fly-btn" style="background:#0b5a7a;border-color:#0b5a7a" disabled onclick="executePlannedTrajectoryFly()" title="Percorso continuo, senza fermarsi nei punti intermedi">Execute Fly Motion</button>
@@ -663,6 +664,7 @@
           <div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap">
             <button class="primary" onclick="planMoveItJoints()">Plan joints</button>
             <button class="primary" id="mv-joint-timed-btn" disabled onclick="executePlan(true)">Esegui piano</button>
+            <button id="mv-joint-cobot-timed-btn" hidden disabled onclick="executePlan(true,true)">Cobot · tempi MoveIt</button>
             <button class="primary" id="mv-joint-execute-btn" style="background:#1a5c1a;border-color:#1a5c1a" disabled onclick="executeJointPlannedTrajectory()" title="Si ferma a ogni waypoint (stop-and-go)">Execute point-to-point</button>
             <button class="primary" id="mv-joint-fly-btn" style="background:#0b5a7a;border-color:#0b5a7a" disabled onclick="executeJointPlannedTrajectoryFly()" title="Percorso continuo, senza fermarsi nei punti intermedi">Execute Fly Motion</button>
           </div>
@@ -1864,6 +1866,7 @@
   }
 
   function setPlannedExecuteButtons(pointId, flyId, disabled) {
+    document.getElementById(pointId.replace('execute-btn','cobot-timed-btn')).disabled = disabled;
     document.getElementById(pointId.replace('execute-btn','timed-btn')).disabled = disabled;
     document.getElementById(pointId).disabled = disabled;
     document.getElementById(flyId).disabled = disabled;
@@ -1904,18 +1907,20 @@
     else _lastJointTrajectory = data.trajectory;
     plans[prefix] = {...data, target: source.target, stopVersion:CobotSession.stopVersion()};
     setPlannedExecuteButtons(`${prefix}-execute-btn`, `${prefix}-fly-btn`, ros && !(source.cobot_handoff && data.plan_id));
+    document.getElementById(`${prefix}-cobot-timed-btn`).hidden = !(ros && source.cobot_handoff && data.plan_id);
     const button = document.getElementById(`${prefix}-timed-btn`);
     button.disabled = ros && !data.plan_id;
     button.textContent = `${ros ? 'Esegui con MoveIt' : 'Esegui piano'} · ${source.target}`;
   }
 
-  async function executePlan(joint) {
+  async function executePlan(joint, viaCobot = false) {
     const prefix = joint ? 'mv-joint' : 'mv';
     const resultId = `${prefix}-plan-result`;
     const plan = plans[prefix];
     if (!plan) return;
     const duration = plan.trajectory.points.at(-1).time_from_start;
-    if (!confirm(`Eseguire su ${plan.target} la traiettoria MoveIt di ${duration.toFixed(2)} s?`)) return;
+    if (!confirm(`Eseguire su ${viaCobot ? 'Cobot reale' : plan.target} la traiettoria MoveIt di ${duration.toFixed(2)} s?`)) return;
+    if (viaCobot) return executeViaCobot('api/motion/execute-timed', plan.trajectory, resultId, 1, duration);
     invalidatePlans();
     if (plan.executor === 'ros') {
       setResult(resultId, {status: 'Esecuzione ROS in corso…'}, true);
@@ -1937,11 +1942,13 @@
     try {
       await CobotSession.ensure();
       if (plan.executor === 'ros') setResult(resultId, {status:'Restituzione FCI a Cobot…'}, true);
+      const timed = endpoint === 'api/motion/execute-timed';
+      const start = timed ? MoveItFlow.ordered(body, FR3_JOINT_NAMES)[0] : body.waypoints[0];
       await MoveItFlow.prepareCobot(plan, mf, async()=>{
         const state = await readRealJointPositions();
         return FR3_JOINT_NAMES.map(name=>state[name]);
-      }, body.waypoints[0], plan.stopVersion);
-      await executeTrajectoryAndReport(endpoint, {...body,check_plan_start:true}, resultId, count, duration, plan.stopVersion);
+      }, start, plan.stopVersion);
+      await executeTrajectoryAndReport(endpoint, timed ? body : {...body,check_plan_start:true}, resultId, count, duration, plan.stopVersion);
     } catch (error) {
       setResult(resultId, {error:error.message}, false);
     }

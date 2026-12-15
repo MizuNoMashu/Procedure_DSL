@@ -59,6 +59,19 @@ Procedure_DSL/
 
 ### Available configurations
 
+Per la dashboard con MoveIt scegliere **un solo ambiente** dalla radice del progetto:
+
+```sh
+./start.sh sim    # simulatore FR3, adattatore automatico su Docker ARM64
+./start.sh real   # Franka fisico, Docker Linux x86-64 con delega FCI
+```
+
+Configurare in `.env` il percorso `COBOT_DIR` della cartella `cobot` aggiornata e, per il robot reale, `FRANKA_ROBOT_IP`. La [dashboard](http://localhost:8000/cobot) e il [Trajectory Builder](http://localhost:8000/trajectory-builder) sono comuni. Il [viewer 3D](http://localhost:8090) è disponibile in simulazione. L'avvio non invia comandi di movimento.
+
+Per cambiare ambiente, a robot fermo e senza operazioni in corso, arrestare prima quello attivo con `./sim.sh stop` oppure `docker compose -f docker-compose.yml -f compose.ros.yaml stop ui moveit cobot`. Lo script non sostituisce automaticamente il controller attivo. Vedi [configurazione MoveIt](moveit_api/README.md).
+
+Comandi Docker per i singoli servizi:
+
 ```bash
 # Everything (default): UI + Extractor + Cobot + MoveIt
 docker compose up --build
@@ -79,12 +92,6 @@ docker compose up moveit --no-deps --build
 docker compose up ui cobot moveit --no-deps --build
 ```
 
-```sh
-# Dashboard Cobot sempre disponibile; MoveIt prende la FCI soltanto durante un task.
-FRANKA_ROBOT_IP=172.16.0.2 \
-  docker compose -f docker-compose.yml -f compose.ros.yaml up --no-deps --build -d ui cobot moveit
-```
-
 Configurare `FRANKA_ROBOT_IP` nel file `.env` se si vuole evitare di ripeterlo nel comando. In dashboard connettere prima il Cobot; quando si invia un piano MoveIt, Cobot rilascia la FCI e il driver ROS viene avviato con `USE_FAKE_HARDWARE=false`. Dopo l'esecuzione, MoveIt si arresta e Cobot riprende la connessione. Se il piano non viene eseguito, la lease termina dopo `MOVEIT_PLAN_TTL` (60 secondi). Se l'esecuzione va in timeout, la FCI resta a MoveIt finché non viene verificato che il robot sia fermo e la lease non viene rilasciata manualmente. Durante la lease le API che comandano direttamente il braccio rispondono con errore invece di tentare una seconda connessione FCI.
 
 ### Simulated cobot (ROS 2, no robot needed)
@@ -92,7 +99,7 @@ Configurare `FRANKA_ROBOT_IP` nel file `.env` se si vuole evitare di ripeterlo n
 The `cobot-sim` service (profile `sim`) runs the same cobot API (sessions, FIFO queue, Desk API, motion, force, gripper) on a simulated Franka FR3 and publishes it to ROS 2. Start it instead of the real `cobot`:
 
 ```bash
-COBOT_SERVICE_URL=http://cobot-sim:5001 SIM_SERVICE_URL=http://cobot-sim:8080 docker compose --profile sim up ui cobot-sim --build
+./start.sh sim
 ```
 
 Open the UI on http://localhost:8000, go to the Cobot page and use *Connect Desk* / *Prepare and connect* with any IP. 3D view: http://localhost:8090 (local viewer, no cloud). Details in [cobot_sim/README.md](cobot_sim/README.md).
