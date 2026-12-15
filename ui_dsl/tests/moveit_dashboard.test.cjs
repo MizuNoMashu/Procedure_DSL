@@ -5,7 +5,7 @@ const html = require('fs').readFileSync(`${__dirname}/../src/templates/cobot.htm
 const script = html.slice(html.indexOf('  const FR3_JOINT_NAMES'), html.indexOf('  // ── Force control'));
 const flowScript = require('fs').readFileSync(`${__dirname}/../src/static/moveit_flow.js`, 'utf8');
 
-for (const joint of [true,false]) for (const flow of ['ros','fly','point','failed','stale','static']) {
+for (const joint of [true,false]) for (const flow of ['ros','timed','fly','point','failed','stale','static']) {
   test(`${joint ? 'joint' : 'pose'} ${flow}`, async () => {
     const prefix = joint ? 'mv-joint' : 'mv';
     const elements = {};
@@ -28,11 +28,14 @@ for (const joint of [true,false]) for (const flow of ['ros','fly','point','faile
     await (joint ? ctx.planMoveItJoints() : ctx.planMoveItPose());
     assert.equal(calls.length,2);
     assert.equal(elements[`${prefix}-fly-btn`].disabled,flow==='static');
+    assert.equal(elements[`${prefix}-cobot-timed-btn`].hidden, flow==='static');
     if(flow==='static') return;
     if(flow==='ros') await ctx.executePlan(joint);
+    else if(flow==='timed') await ctx.executePlan(joint,true);
     else if(flow==='point') await (joint ? ctx.executeJointPlannedTrajectory() : ctx.executePlannedTrajectory());
     else await (joint ? ctx.executeJointPlannedTrajectoryFly() : ctx.executePlannedTrajectoryFly());
     const expected = flow==='ros' ? ['moveit/execute'] : ['moveit/handoff'];
+    if(flow==='timed') expected.push('api/motion/execute-timed');
     if(flow==='fly'||flow==='point') expected.push('api/motion/execute-trajectory'+(flow==='fly'?'-fly':''));
     assert.deepEqual(calls.slice(2),expected);
     assert.equal(elements[`${prefix}-fly-btn`].disabled,true);
