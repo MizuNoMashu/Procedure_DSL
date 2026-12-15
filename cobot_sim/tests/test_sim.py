@@ -10,7 +10,8 @@ ROOT = Path(__file__).resolve().parents[2]
 os.environ["SIM_SPEED"] = "0"
 os.environ["SIM_PUBLISH_HZ"] = "0"
 sys.path.insert(0, str(ROOT / "cobot_sim" / "shim"))
-sys.path.insert(0, str(ROOT / "cobot" / "src"))
+external = ROOT.parents[1] / 'cobot_franka/cobot-assembly-components/cobot'
+sys.path.insert(0, str(Path(os.getenv('COBOT_DIR', external if external.exists() else ROOT / 'cobot')) / 'src'))
 
 import pylibfranka  # noqa: E402
 from franka_controller.kinematics import FR3_Q_MAX  # noqa: E402
@@ -22,6 +23,34 @@ def robot():
     robot._core.recover()
     robot._core.q = np.array(pylibfranka._sim.HOME_Q)
     return robot
+
+
+def test_table_footprint(robot):
+    core = robot._core
+    assert core.snapshot()['table_bounds'] == list(core.table_bounds)
+    x, y, z = core.snapshot()['ee']
+    core.contact_z = z + .0001
+    core.table_bounds = (x+1, x+2, y-1, y+1, .05)
+    core.update_contacts(.001)
+    assert core.ext_wrench_base[2] == 0
+    core.table_bounds = (x-1, x+1, y-1, y+1, .05)
+    core.update_contacts(.001)
+    assert core.ext_wrench_base[2] > 0
+    core.contact_z = None
+
+
+def test_moveit_timed(robot):
+    franka = _franka(robot)
+    from franka_controller.timed import TimedTrajectory
+    start = np.asarray(franka.get_state().q_d).tolist()
+    end = start.copy()
+    end[0] += .02
+    path = TimedTrajectory(dict(joint_names=[f'fr3_joint{i}' for i in range(1, 8)], points=[
+        dict(positions=q, velocities=[0]*7, time_from_start=t) for t, q in [(0,start), (.5,end)]]))
+    assert franka.motion.execute_timed(path)
+    assert np.allclose(franka.get_state().q, end)
+    with pytest.raises(ValueError, match='ripianificare'):
+        franka.motion.execute_timed(path)
 
 
 def run_joint_move(robot, target, steps=500):
