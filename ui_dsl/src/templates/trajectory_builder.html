@@ -35,6 +35,8 @@
     button.primary { border-color:#146775; background:#146775; color:white; }
     button.primary:hover:not(:disabled) { background:#105561; }
     button.danger { color:#a33232; border-color:#e6c9c9; }
+    #stop-pipeline { color:#fff; background:#d32f2f; border-color:#7a0c06; font-weight:700; }
+    #stop-pipeline:hover:not(:disabled) { background:#b71c1c; }
     button.small { padding:5px 8px; }
     .hint { font-size:.75rem; color:#73848a; }
     .result { padding:9px 11px; border-radius:8px; margin-top:10px; background:#f2f6f7; color:#52636a; font-size:.82rem; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -139,6 +141,7 @@
           <button class="small" onclick="basicGripperOpen()">Apri</button>
           <button class="small" onclick="basicGripperGrasp()">Grasp</button>
           <button class="small" onclick="basicGripperRelease()">Rilascia</button>
+          <button class="small danger" onclick="basicGripperStop()">Stop</button>
         </div>
         <div id="gripper-result" class="result"></div>
       </section>
@@ -177,6 +180,15 @@
           <button onclick="addStep('gripper_grasp')">＋ Gripper · grasp</button>
           <button onclick="addStep('gripper_release')">＋ Gripper · rilascia</button>
           <button onclick="addStep('gripper_close')">＋ Gripper · chiudi</button>
+          <button onclick="addStep('gripper_stop')">＋ Gripper · stop</button>
+          <button onclick="addStep('move_home')">＋ Vai a Home</button>
+          <button onclick="addStep('joint_impedance')">＋ Impedenza articolare</button>
+          <button onclick="addStep('pick_place')">＋ Pick &amp; Place</button>
+          <button onclick="addStep('pick_place_moveit')">＋ Pick &amp; Place MoveIt</button>
+          <button onclick="addStep('force_press')">＋ Forza · spinta</button>
+          <button onclick="addStep('force_insert')">＋ Forza · inserimento</button>
+          <button onclick="addStep('force_screw')">＋ Forza · avvitamento</button>
+          <button onclick="addStep('collision_behavior')">＋ Collision behavior</button>
         </div>
         <div class="row">
           <div class="col"><label for="default-roll">Roll di default per i nuovi blocchi di posa (°)</label>
@@ -188,7 +200,11 @@
     </aside>
 
     <section class="panel" id="pipeline-panel">
-      <div class="panel-head"><div><h2>La tua pipeline</h2><p id="step-count" class="hint">0 operazioni</p></div></div>
+      <div class="panel-head"><div><h2>La tua pipeline</h2><p id="step-count" class="hint">0 operazioni</p></div>
+        <div class="toolbar">
+          <button id="recover-pipeline" onclick="recoverFromPipeline()" title="Recovery automatico degli errori del robot (necessario dopo uno STOP)">Recovery</button>
+          <button id="stop-pipeline" class="danger" onclick="stopPipeline()" title="Ferma subito il movimento in corso e interrompe la pipeline (arresto software, non è il pulsante di emergenza)">⏹ STOP</button>
+        </div></div>
       <div id="pipeline-empty" class="pipeline-empty">Aggiungi un movimento o un comando del gripper per iniziare.</div>
       <div id="pipeline-steps"></div>
       <div id="pipeline-activity" hidden>
@@ -223,6 +239,15 @@
     gripper_grasp: { title: 'Gripper · Grasp', kind: 'gripper' },
     gripper_release: { title: 'Gripper · Rilascia', kind: 'gripper' },
     gripper_close: { title: 'Gripper · Chiudi', kind: 'gripper' },
+    gripper_stop: { title: 'Gripper · Stop', kind: 'gripper' },
+    move_home: { title: 'Vai a Home', kind: 'move' },
+    joint_impedance: { title: 'Movimento articolare in impedenza', kind: 'move' },
+    pick_place: { title: 'Pick & Place', kind: 'move' },
+    pick_place_moveit: { title: 'Pick & Place guidato da MoveIt', kind: 'move' },
+    force_press: { title: 'Forza · Spinta', kind: 'force' },
+    force_insert: { title: 'Forza · Inserimento', kind: 'force' },
+    force_screw: { title: 'Forza · Avvitamento', kind: 'force' },
+    collision_behavior: { title: 'Collision behavior', kind: 'setup' },
   };
   const JOINT_LABELS = ['J1 · Base','J2 · Spalla','J3 · Gomito','J4 · Polso 1','J5 · Polso 2','J6 · Polso 3','J7 · Flangia'];
   const JOINT_LIMITS = [[-2.897,2.897],[-1.763,1.763],[-2.897,2.897],[-3.072,-0.070],[-2.897,2.897],[-0.018,3.753],[-2.897,2.897]];
@@ -410,23 +435,48 @@
     const { ok, data } = await cobot('POST', 'api/gripper/release');
     displayResult('gripper-result', data, ok && data.success === true);
   }
+  // Nessun controllo su `running`: lo stop deve funzionare anche durante la pipeline.
+  async function basicGripperStop() {
+    const { ok, data } = await cobot('POST', 'api/gripper/stop');
+    displayResult('gripper-result', data, ok && data.success === true);
+  }
+  async function recoverFromPipeline() {
+    if (running) return;
+    const { ok, data } = await cobot('POST', 'api/robot/recovery');
+    const done = ok && data.success === true;
+    setPipelineResult(done ? (data.message || 'Recovery completato.') : (data.error || data.message || 'Recovery non riuscito.'), done ? 'good' : 'error');
+    displayResult('connection-result', data, done);
+    refreshRobotStatus();
+  }
+  async function stopPipeline() {
+    const { ok, data } = await CobotSession.stop();
+    if (!running || !ok) setPipelineResult(ok ? (data.stop_requested || data.cancelled ? 'STOP inviato: serve il Recovery prima di ripartire.' : (data.message || 'Nessuna operazione in corso.')) : (data.error || 'STOP non riuscito'), ok ? '' : 'error');
+    refreshRobotStatus();
+  }
 
-  const MOVE_TYPES = ['moveit_pose','moveit_joint','cartesian_pose','cartesian_relative','joint_absolute','joint_relative'];
-  const GRIPPER_TYPES = ['gripper_home','gripper_open','gripper_grasp','gripper_release','gripper_close'];
+  const MOVE_TYPES = ['moveit_pose','moveit_joint','cartesian_pose','cartesian_relative','joint_absolute','joint_relative','move_home','joint_impedance','pick_place','pick_place_moveit'];
+  const FORCE_TYPES = ['force_press','force_insert','force_screw'];
+  const GRIPPER_TYPES = ['gripper_home','gripper_open','gripper_grasp','gripper_release','gripper_close','gripper_stop'];
+  const SETUP_TYPES = ['collision_behavior'];
+  const TYPE_GROUPS = { move: MOVE_TYPES, force: FORCE_TYPES, gripper: GRIPPER_TYPES, setup: SETUP_TYPES };
+  const RERENDER_PARAMS = ['execution', 'regrasp_mode', 'passes'];
+  const HOME_JOINTS = [0, -0.785, 0, -2.356, 0, 1.571, 0.785];
+  const THRESHOLD_KEYS = ['lower_torque', 'upper_torque', 'lower_force', 'upper_force'];
   function addStep(type) {
     if (running) return;
     steps.push({ id: nextId++, type, params: {} });
     renderPipeline();
   }
+  function readInput(input) {
+    if (input.type === 'checkbox') return input.checked;
+    if (input.type === 'number') return input.value.trim() === '' ? NaN : Number(input.value);
+    return input.value;
+  }
   function readParamsFromDom() {
     for (const step of steps) {
       const card = document.querySelector(`[data-step-id="${step.id}"]`);
       if (!card) continue;
-      for (const input of card.querySelectorAll('[data-param]')) {
-        step.params[input.dataset.param] = input.type === 'number'
-          ? (input.value.trim() === '' ? NaN : Number(input.value))
-          : input.value;
-      }
+      for (const input of card.querySelectorAll('[data-param]')) step.params[input.dataset.param] = readInput(input);
     }
   }
   function field(name, label, value, opts = {}) {
@@ -472,8 +522,39 @@
       case 'gripper_close': return `<div class="step-fields">${field('speed','Velocità (m/s)',num('speed',0.1),{min:0.001,max:0.2})}</div>`;
       case 'gripper_release': return `<p class="hint">Rilascia l’oggetto e apre il gripper.</p>`;
       case 'gripper_home': return `<p class="hint">Esegue homing/calibrazione del gripper prima delle operazioni successive.</p>`;
+      case 'gripper_stop': return `<p class="hint">Interrompe subito l’operazione in corso del gripper.</p>`;
+      case 'move_home': return `<p class="hint">Porta il robot nella posizione di home.</p><div class="step-fields">${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}</div>`;
+      case 'joint_impedance':
+        return `<p class="hint">Movimento verso target articolari (radianti) con controllo in impedenza.</p>${jointFields('q', JOINT_LABELS.map((_, i) => num(`q${i}`, HOME_JOINTS[i])))}<div class="step-fields">${field('duration','Durata (s)',num('duration',5),{min:0.5,max:30,step:0.5})}</div>`;
+      case 'pick_place':
+        return `<p class="hint">Workflow completo del cobot: home, apri, pick, presa, place, rilascio, home (posizioni pick/place predefinite).</p><div class="step-fields">${field('width_mm','Larghezza presa (mm)',num('width_mm',50),{min:0,max:85,step:1})}${field('force','Forza presa (N)',num('force',60),{min:0,max:140,step:1})}${field('speed_factor','Speed factor',num('speed_factor',0.15),{min:0.01,max:1})}</div>`;
+      case 'pick_place_moveit': {
+        const pose = (prefix, label, y) => `<p class="hint"><b>${label}</b></p><div class="step-fields">${field(`${prefix}_x`,'X (m)',num(`${prefix}_x`,0.4),{step:0.001})}${field(`${prefix}_y`,'Y (m)',num(`${prefix}_y`,y),{step:0.001})}${field(`${prefix}_z`,'Z (m)',num(`${prefix}_z`,0.4),{step:0.001})}${field(`${prefix}_roll`,'Roll (rad)',num(`${prefix}_roll`,defaultRoll()))}${field(`${prefix}_pitch`,'Pitch (rad)',num(`${prefix}_pitch`,0))}${field(`${prefix}_yaw`,'Yaw (rad)',num(`${prefix}_yaw`,0))}</div>`;
+        return `<p class="hint">Homing e apertura gripper, raggiungimento della presa con MoveIt, grasp, trasporto alla destinazione e rilascio.</p>${pose('start','Posizione iniziale oggetto',0)}${pose('end','Posizione finale oggetto',0.2)}<div class="step-fields">${field('width_mm','Larghezza oggetto (mm)',num('width_mm',40),{min:0,max:80,step:1})}${field('force','Forza grasp (N)',num('force',60),{min:1,max:140,step:1})}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}</div>`;
+      }
+      case 'force_press': case 'force_insert': case 'force_screw': return forceFields(step, num);
+      case 'collision_behavior': {
+        const text = (key, label, placeholder) => `<div class="col wide"><label>${label}</label><input type="text" data-param="${key}" value="${String(step.params[key] || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}" placeholder="${placeholder}" style="width:100%"></div>`;
+        return `<p class="hint">Soglie come array JSON di 7 numeri; lascia vuoto per non modificare.</p><div class="step-fields">${text('lower_torque','lower_torque (Nm)','[20,20,18,18,16,14,12]')}${text('upper_torque','upper_torque (Nm)','[87,87,87,87,12,12,12]')}${text('lower_force','lower_force (N)','[20,20,20,25,25,25,25]')}${text('upper_force','upper_force (N)','[99,99,99,99,99,99,99]')}</div>`;
+      }
       default: return '';
     }
+  }
+  function forceFields(step, num) {
+    const common = `<p class="hint">Torque control: forza lungo l’asse z del tool, impedenza nelle altre direzioni. Una forza oltre il limite di sicurezza ferma il robot.</p><div class="step-fields">${field('force','Forza (N, max 40)',num('force',10),{min:1,max:40,step:0.5})}${field('approach_speed','Avvicinamento (m/s)',num('approach_speed',0.01),{min:0,max:0.05,step:0.005})}${field('approach_dist_mm','Corsa max senza contatto (mm)',num('approach_dist_mm',50),{min:1,max:300,step:1})}${field('lateral_stiffness','Cedevolezza laterale (N/m)',num('lateral_stiffness',300),{min:10,max:2000,step:10})}</div>`;
+    if (step.type === 'force_press') {
+      return `${common}<div class="step-fields">${field('hold','Mantieni per (s)',num('hold',5),{min:0.5,max:600,step:0.5})}</div>`;
+    }
+    if (step.type === 'force_insert') {
+      return `${common}<div class="step-fields">${field('depth_mm','Profondità dal contatto (mm)',num('depth_mm',10),{min:0.5,max:200,step:0.5})}${field('max_time','Timeout (s)',num('max_time',30),{min:1,max:600,step:1})}</div>`;
+    }
+    const p = step.params;
+    const passes = num('passes', 1);
+    const mode = p.regrasp_mode || 'gripper';
+    const multi = passes > 1;
+    const modes = { gripper: 'Gripper: apri, riavvolgi, richiudi', retract: 'Cacciavite: arretra, riavvolgi', none: 'Solo riavvolgimento (cricchetto)' };
+    const regrasp = !multi ? '' : `<div class="step-fields"><div class="col"><label>Ripresa tra le passate</label><select data-param="regrasp_mode">${Object.entries(modes).map(([key, label]) => `<option value="${key}" ${mode === key ? 'selected' : ''}>${label}</option>`).join('')}</select></div>${field('rewind_speed','Riavvolgimento (rad/s)',num('rewind_speed',1),{min:0.05,max:2,step:0.05})}${mode === 'gripper' ? field('grasp_width_mm','Presa sulla vite (mm)',num('grasp_width_mm',8),{min:0,max:80,step:0.5}) + field('open_width_mm','Apertura (mm)',num('open_width_mm',20),{min:1,max:80,step:1}) + field('grasp_force','Forza presa (N)',num('grasp_force',40),{min:1,max:140,step:1}) : ''}${mode === 'retract' ? field('retract_mm','Arretramento (mm)',num('retract_mm',5),{min:1,max:50,step:1}) : ''}</div>`;
+    return `${common}<p class="hint">Rotazione del giunto 7 (max ~±5 rad per passata). Rotazione totale = passate × angolo.</p><div class="step-fields">${field('angle','Angolo (rad, + = destrorso)',num('angle',2),{min:-6,max:6,step:0.1})}${field('angular_speed','Velocità (rad/s)',num('angular_speed',0.3),{min:0.05,max:1,step:0.05})}${field('max_torque','Coppia max (Nm, max 6)',num('max_torque',2),{min:0.1,max:6,step:0.1})}${field('passes','Passate',num('passes',1),{min:1,max:20,step:1})}<div class="col"><label>&nbsp;</label><label style="display:flex;align-items:center;gap:5px;font-size:.78rem"><input type="checkbox" data-param="stop_at_torque" ${p.stop_at_torque ? 'checked' : ''}> coppia max = obiettivo (serraggio)</label></div></div>${regrasp}`;
   }
   function renderPipeline() {
     readParamsFromDom();
@@ -488,7 +569,7 @@
       card.className = 'step-card';
       if (activityState.get(step.id)) card.classList.add(activityState.get(step.id));
       card.dataset.stepId = step.id;
-      card.innerHTML = `<header class="step-head"><span class="step-index">${index + 1}</span><span class="step-title">${TYPE_INFO[step.type].title}</span><span class="spacer"></span><button class="small" data-action="up" ${index === 0 ? 'disabled' : ''} title="Sposta su">↑</button><button class="small" data-action="down" ${index === steps.length - 1 ? 'disabled' : ''} title="Sposta giù">↓</button><button class="small danger" data-action="remove">Rimuovi</button></header><div class="step-body"><div class="row"><div class="col"><label>Tipo operazione</label><select data-action="type">${(TYPE_INFO[step.type].kind === 'move' ? MOVE_TYPES : GRIPPER_TYPES).map(type => `<option value="${type}" ${step.type === type ? 'selected' : ''}>${TYPE_INFO[type].title}</option>`).join('')}</select></div></div>${paramsMarkup(step)}${stepPoseTools(step)}${CART_TYPES.includes(step.type) ? '<div class="roll-warning" data-roll-warning></div>' : ''}<div class="result" data-step-result></div></div>`;
+      card.innerHTML = `<header class="step-head"><span class="step-index">${index + 1}</span><span class="step-title">${TYPE_INFO[step.type].title}</span><span class="spacer"></span><button class="small" data-action="up" ${index === 0 ? 'disabled' : ''} title="Sposta su">↑</button><button class="small" data-action="down" ${index === steps.length - 1 ? 'disabled' : ''} title="Sposta giù">↓</button><button class="small danger" data-action="remove">Rimuovi</button></header><div class="step-body"><div class="row"><div class="col"><label>Tipo operazione</label><select data-action="type">${TYPE_GROUPS[TYPE_INFO[step.type].kind].map(type => `<option value="${type}" ${step.type === type ? 'selected' : ''}>${TYPE_INFO[type].title}</option>`).join('')}</select></div></div>${paramsMarkup(step)}${stepPoseTools(step)}${CART_TYPES.includes(step.type) || step.type === 'pick_place_moveit' ? '<div class="roll-warning" data-roll-warning></div>' : ''}<div class="result" data-step-result></div></div>`;
       card.addEventListener('change', event => {
         const action = event.target.dataset.action;
         if (action === 'type') {
@@ -499,11 +580,11 @@
         } else if (action === 'pose-file') {
           const entry = poseLibrary.find(item => String(item.id) === event.target.value);
           if (entry) applyPoseToStep(step, entry.pose);
-        } else if (event.target.dataset.param === 'execution') {
+        } else if (RERENDER_PARAMS.includes(event.target.dataset.param)) {
           readParamsFromDom();
           renderPipeline();
         } else if (event.target.dataset.param) {
-          step.params[event.target.dataset.param] = Number(event.target.value);
+          step.params[event.target.dataset.param] = readInput(event.target);
         }
       });
       card.addEventListener('click', event => {
@@ -561,12 +642,61 @@
     const params = { ...step.params };
     const numeric = Object.entries(params);
     for (const [key, value] of numeric) {
-      if (key === 'execution' && ['auto','timed','fly','point'].includes(value)) continue;
+      if (typeof value === 'string' || typeof value === 'boolean') continue;
       if (!Number.isFinite(value)) throw new Error(`${TYPE_INFO[step.type].title}: parametro ${key} non numerico.`);
     }
     if (['point','fly'].includes(params.execution) && !(params.segment_duration >= .5 && params.segment_duration <= 30)) throw new Error('Durata per punto: 0,5–30 s.');
     if (params.execution === 'fly' && !(params.blend_radius >= 0 && params.blend_radius <= 1)) throw new Error('Raccordo Fly: 0–1 rad.');
+    validateExtraParams(step, params);
     return params;
+  }
+  function validateExtraParams(step, p) {
+    const title = TYPE_INFO[step.type].title;
+    const range = (key, label, min, max) => {
+      if (!(p[key] >= min && p[key] <= max)) throw new Error(`${title}: ${label} deve essere tra ${min} e ${max}.`);
+    };
+    switch (step.type) {
+      case 'move_home': range('speed_factor', 'speed factor', 0.01, 1); break;
+      case 'joint_impedance': range('duration', 'durata', 0.5, 30); break;
+      case 'pick_place':
+        range('width_mm', 'larghezza presa', 0, 85); range('force', 'forza presa', 0, 140); range('speed_factor', 'speed factor', 0.01, 1);
+        break;
+      case 'pick_place_moveit':
+        range('width_mm', 'larghezza oggetto', 0, 80); range('force', 'forza grasp', 1, 140); range('speed_factor', 'speed factor', 0.01, 1);
+        for (const key of ['start_roll','start_pitch','start_yaw','end_roll','end_pitch','end_yaw']) range(key, key.replace('_', ' '), -Math.PI, Math.PI);
+        break;
+      case 'force_screw':
+        range('angle', 'angolo', -6, 6);
+        if (p.angle === 0) throw new Error(`${title}: l’angolo deve essere diverso da 0.`);
+        range('angular_speed', 'velocità', 0.05, 1); range('max_torque', 'coppia massima', 0.1, 6); range('passes', 'passate', 1, 20);
+        if (!Number.isInteger(p.passes)) throw new Error(`${title}: le passate devono essere un intero.`);
+        if (p.passes > 1) {
+          range('rewind_speed', 'riavvolgimento', 0.05, 2);
+          if (p.regrasp_mode === 'gripper') { range('grasp_width_mm', 'presa sulla vite', 0, 80); range('open_width_mm', 'apertura', 1, 80); range('grasp_force', 'forza presa', 1, 140); }
+          if (p.regrasp_mode === 'retract') range('retract_mm', 'arretramento', 1, 50);
+        }
+        // fallthrough
+      case 'force_press': case 'force_insert':
+        range('force', 'forza', 1, 40); range('approach_speed', 'avvicinamento', 0, 0.05);
+        range('approach_dist_mm', 'corsa senza contatto', 1, 300); range('lateral_stiffness', 'cedevolezza laterale', 10, 2000);
+        if (step.type === 'force_press') range('hold', 'tempo di mantenimento', 0.5, 600);
+        if (step.type === 'force_insert') { range('depth_mm', 'profondità', 0.5, 200); range('max_time', 'timeout', 1, 600); }
+        break;
+      case 'collision_behavior': collisionBody(p, title); break;
+    }
+  }
+  function collisionBody(p, title = TYPE_INFO.collision_behavior.title) {
+    const body = {};
+    for (const key of THRESHOLD_KEYS) {
+      const raw = String(p[key] || '').trim();
+      if (!raw) continue;
+      let value;
+      try { value = JSON.parse(raw); } catch { throw new Error(`${title}: ${key} non è un JSON valido.`); }
+      if (!Array.isArray(value) || value.length !== 7 || !value.every(Number.isFinite)) throw new Error(`${title}: ${key} deve essere un array di 7 numeri.`);
+      body[key] = value;
+    }
+    if (!Object.keys(body).length) throw new Error(`${title}: inserire almeno una soglia.`);
+    return body;
   }
   // Il cobot esegue un pre-check della traiettoria (budget annunciato come
   // precheck_timeout_sec nella risposta 202) prima di muoversi: il timeout di attesa
@@ -605,14 +735,14 @@
     }
     throw new Error('Timeout attendendo la fine dell’operazione cobot.');
   }
-  async function executeDirectMotion(endpoint, body) {
+  async function executeDirectMotion(endpoint, body, timeoutMs = 240000) {
     const version = CobotSession.stopVersion();
     const before = await MoveItFlow.readyCobot(cobot);
     MoveItFlow.checkStop(version);
     const operationStartedAt = Date.now();
     const response = await cobot('POST', endpoint, body);
     if (!response.ok) throw new Error(response.data.error || `Richiesta rifiutata (${endpoint}).`);
-    if (response.data.status === 'accepted') await waitForCobotIdle(240000, operationStartedAt);
+    if (response.data.status === 'accepted') await waitForCobotIdle(timeoutMs, operationStartedAt);
     const last = (await MoveItFlow.readyCobot(cobot)).last_operation;
     if (response.data.status === 'accepted' && (!last?.success || last.completed_at === before.last_operation?.completed_at)) {
       throw new Error(last?.error || 'Esito del movimento non confermato');
@@ -678,6 +808,7 @@
       gripper_grasp: ['api/gripper/grasp', { width_mm: params.width_mm, force: params.force, speed: params.speed }],
       gripper_release: ['api/gripper/release', {}],
       gripper_close: ['api/gripper/close', { speed: params.speed }],
+      gripper_stop: ['api/gripper/stop', {}],
     };
     const [endpoint, body] = paths[step.type];
     const operationStartedAt = Date.now();
@@ -716,10 +847,12 @@
     }
     const sequence = validated.map(({ step,params }, index) => `${index + 1}. ${TYPE_INFO[step.type].title}${params.execution ? ' · '+params.execution : ''}`).join('\n');
     const rollWarnings = validated.map(({ step, params }, index) =>
-      CART_TYPES.includes(step.type) && rollNearZero(params.roll) ? `${index + 1}. ${TYPE_INFO[step.type].title}` : null).filter(Boolean);
+      stepRolls(step, params).some(rollNearZero) ? `${index + 1}. ${TYPE_INFO[step.type].title}` : null).filter(Boolean);
     const rollNote = rollWarnings.length
       ? `\n\n⚠ ATTENZIONE: roll ≈ 0 (end effector verso l’alto, di norma si usa ≈ 180°) in:\n${rollWarnings.join('\n')}\nPossibili movimenti inconsueti o stop per limiti del Desk.` : '';
-    if (!confirm(`Eseguire questa pipeline? Il cobot si muoverà realmente.\n\n${sequence}${rollNote}`)) return;
+    const forceNote = validated.some(({ step }) => TYPE_INFO[step.type].kind === 'force')
+      ? '\n\n⚠ La pipeline applica una forza reale: verificare che l’area sia libera e che il pezzo sia fissato.' : '';
+    if (!confirm(`Eseguire questa pipeline? Il cobot si muoverà realmente.\n\n${sequence}${rollNote}${forceNote}`)) return;
     running = true;
     activityState.clear();
     validated.forEach(({ step }) => activityState.set(step.id, 'pending'));
@@ -740,11 +873,7 @@
         renderPipeline();
         setPipelineResult(`Operazione ${i + 1}/${validated.length}: ${title}`);
         try {
-          const result = TYPE_INFO[step.type].kind === 'gripper'
-            ? await executeGripper(step, params)
-            : MOVE_TYPES.filter(type => type.startsWith('moveit_')).includes(step.type)
-              ? await executeMoveIt(step, params)
-              : await executeDirectStep(step, params);
+          const result = await executeStep(step, params);
           MoveItFlow.checkStop(version);
           stepResult(step, String(result), true);
         } catch (error) {
@@ -770,13 +899,82 @@
       case 'cartesian_relative': return JSON.stringify(await executeDirectMotion('api/motion-cartesian/move-relative', { dx:p.dx, dy:p.dy, dz:p.dz, droll:p.droll, dpitch:p.dpitch, dyaw:p.dyaw, speed_factor:p.speed_factor, tolerance:p.tolerance }));
       case 'joint_absolute': return JSON.stringify(await executeDirectMotion('api/motion-position-control/move', { positions:value(...JOINT_LABELS.map((_, i) => `q${i}`)), speed_factor:p.speed_factor, tolerance:p.tolerance }));
       case 'joint_relative': return JSON.stringify(await executeDirectMotion('api/motion-position-control/move-relative', { deltas:value(...JOINT_LABELS.map((_, i) => `d${i}`)), speed_factor:p.speed_factor }));
+      case 'move_home': return JSON.stringify(await executeDirectMotion('api/motion/move-home', { speed_factor:p.speed_factor }));
+      case 'joint_impedance': return JSON.stringify(await executeDirectMotion('api/motion-position-control/move-impedance', { positions:value(...JOINT_LABELS.map((_, i) => `q${i}`)), duration:p.duration }));
+      case 'pick_place': return JSON.stringify(await executeDirectMotion('api/motion/pick-and-place', { grasp_width_mm:p.width_mm, grasp_force:p.force, speed_factor:p.speed_factor }, 600000));
+      case 'force_press': case 'force_insert': case 'force_screw': return JSON.stringify(await executeForce(step, p));
       default: throw new Error('Tipo di movimento non supportato.');
     }
+  }
+  async function executeForce(step, p) {
+    const common = { force:p.force, approach_speed:p.approach_speed, max_approach_distance:p.approach_dist_mm / 1000, lateral_stiffness:p.lateral_stiffness };
+    const approachSec = p.approach_speed > 0 ? (p.approach_dist_mm / 1000) / p.approach_speed : 0;
+    let endpoint, body, estimatedSec;
+    if (step.type === 'force_press') {
+      endpoint = 'api/motion-force/apply';
+      body = { ...common, duration:p.hold };
+      estimatedSec = approachSec + p.hold + 5;
+    } else if (step.type === 'force_insert') {
+      endpoint = 'api/motion-force/insert';
+      body = { ...common, target_depth:p.depth_mm / 1000, max_depth:Math.max(0.05, p.depth_mm / 1000 + 0.01), max_time:p.max_time };
+      estimatedSec = approachSec + p.max_time + 5;
+    } else {
+      endpoint = 'api/motion-force/screw';
+      body = { ...common, angle:p.angle, angular_speed:p.angular_speed, max_torque:p.max_torque, stop_at_torque:p.stop_at_torque === true, iterations:p.passes };
+      estimatedSec = (approachSec + 1.875 * Math.abs(p.angle) / p.angular_speed + 10) * p.passes;
+      if (p.passes > 1) {
+        body.regrasp_mode = p.regrasp_mode || 'gripper';
+        body.rewind_speed = p.rewind_speed;
+        if (body.regrasp_mode === 'gripper') Object.assign(body, { grasp_width_mm:p.grasp_width_mm, open_width_mm:p.open_width_mm, grasp_force:p.grasp_force });
+        if (body.regrasp_mode === 'retract') body.retract_distance = p.retract_mm / 1000;
+        estimatedSec += (p.passes - 1) * (1.875 * 6 / p.rewind_speed + 20);
+      }
+    }
+    return executeDirectMotion(endpoint, body, (estimatedSec + 90) * 1000);
+  }
+  async function executeCollisionBehavior(p) {
+    const response = await cobot('POST', 'api/robot/collision-behavior', collisionBody(p));
+    if (!response.ok) throw new Error(response.data.error || 'Collision behavior rifiutato.');
+    return 'Soglie di collisione impostate';
+  }
+  async function executePickPlaceMoveIt(p) {
+    const phase = text => setPipelineResult(`Pick & Place MoveIt · ${text}`);
+    const version = CobotSession.stopVersion();
+    const reach = (prefix, label) => {
+      phase(label);
+      return executeMoveIt({ type: 'moveit_pose' }, {
+        x:p[`${prefix}_x`], y:p[`${prefix}_y`], z:p[`${prefix}_z`],
+        roll:p[`${prefix}_roll`], pitch:p[`${prefix}_pitch`], yaw:p[`${prefix}_yaw`],
+        speed_factor:p.speed_factor, execution:'auto',
+      });
+    };
+    phase('fase 1/6: homing e apertura del gripper');
+    await executeGripper({ type: 'gripper_home' }, {});
+    MoveItFlow.checkStop(version);
+    await executeGripper({ type: 'gripper_open' }, { width_mm: 80, speed: 0.1 });
+    MoveItFlow.checkStop(version);
+    await reach('start', 'fase 2/6: raggiungimento della posizione di presa');
+    MoveItFlow.checkStop(version);
+    phase('fase 3/6: presa oggetto');
+    await executeGripper({ type: 'gripper_grasp' }, { width_mm: p.width_mm, force: p.force, speed: 0.1 });
+    MoveItFlow.checkStop(version);
+    await reach('end', 'fase 4/6: trasporto alla posizione finale');
+    MoveItFlow.checkStop(version);
+    phase('fase 5/6: rilascio oggetto');
+    await executeGripper({ type: 'gripper_release' }, {});
+    return 'Pick & Place MoveIt completato: oggetto rilasciato alla destinazione';
+  }
+  async function executeStep(step, params) {
+    if (TYPE_INFO[step.type].kind === 'gripper') return executeGripper(step, params);
+    if (step.type.startsWith('moveit_')) return executeMoveIt(step, params);
+    if (step.type === 'pick_place_moveit') return executePickPlaceMoveIt(params);
+    if (step.type === 'collision_behavior') return executeCollisionBehavior(params);
+    return executeDirectStep(step, params);
   }
 
   // ── Pose da file / live: valori assoluti nei blocchi ──────────────────────
   const CART_TYPES = ['cartesian_pose', 'moveit_pose'];
-  const JOINT_TYPES = ['joint_absolute', 'moveit_joint'];
+  const JOINT_TYPES = ['joint_absolute', 'moveit_joint', 'joint_impedance'];
   const r6 = v => Math.round(v * 1e6) / 1e6;
   let poseLibrary = [];
   let nextPoseId = 1;
@@ -922,6 +1120,11 @@
     if (!Number.isFinite(value)) { document.getElementById('default-roll').value = r6(defaultRoll() * CobotPose.DEG); return; }
     localStorage.setItem('defaultRollDeg', String(value));
   }
+  function stepRolls(step, params) {
+    if (CART_TYPES.includes(step.type)) return [params.roll];
+    if (step.type === 'pick_place_moveit') return [params.start_roll, params.end_roll];
+    return [];
+  }
   function rollNearZero(roll) {
     if (!Number.isFinite(roll)) return false;
     const wrapped = Math.atan2(Math.sin(roll), Math.cos(roll));
@@ -931,8 +1134,8 @@
   function updateRollWarnings() {
     document.querySelectorAll('#pipeline-steps [data-step-id]').forEach(card => {
       const box = card.querySelector('[data-roll-warning]');
-      const input = card.querySelector('[data-param="roll"]');
-      if (box && input) box.textContent = input.value.trim() !== '' && rollNearZero(Number(input.value)) ? ROLL_WARNING_TEXT : '';
+      const inputs = card.querySelectorAll('[data-param="roll"], [data-param="start_roll"], [data-param="end_roll"]');
+      if (box && inputs.length) box.textContent = [...inputs].some(input => input.value.trim() !== '' && rollNearZero(Number(input.value))) ? ROLL_WARNING_TEXT : '';
     });
   }
   document.getElementById('pipeline-steps').addEventListener('input', updateRollWarnings);
