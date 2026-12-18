@@ -8,6 +8,10 @@ richiederebbe duplicare quella configurazione in un altro formato. Qui
 invece si parla con il move_group già avviato da entrypoint.sh, esattamente
 come fa MoveGroupInterface in C++ (stesse action/service ROS 2 standard).
 
+plan_cartesian usa il servizio compute_cartesian_path (moveit_msgs/GetCartesianPath):
+il percorso articolare non temporizzato viene parametrizzato in Python
+(cartesian_path.py) perché l'immagine non include i binding MoveIt.
+
 Le richieste plan-* non muovono il robot. In modalità ros l'azione separata
 ExecuteTrajectory può eseguire l'ultimo piano su richiesta esplicita.
 """
@@ -27,6 +31,7 @@ from typing import Any, Optional
 from rclpy.action import ActionClient
 from rclpy.node import Node
 
+from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point, Pose, PoseStamped, Quaternion
 from moveit_msgs.action import ExecuteTrajectory, MoveGroup
 from moveit_msgs.msg import (
@@ -38,14 +43,20 @@ from moveit_msgs.msg import (
     OrientationConstraint,
     PositionConstraint,
     RobotState,
+    RobotTrajectory,
 )
-from moveit_msgs.srv import GetPositionFK
+from moveit_msgs.srv import GetCartesianPath, GetPositionFK
 from rcl_interfaces.srv import GetParameters
 from sensor_msgs.msg import JointState
 from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import Header
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from .srdf import SrdfInfo, parse_srdf
+import cartesian_path
+from fr3_limits import (
+    FR3_JOINT_NAMES, acceleration_limits_status, acceleration_param_names,
+)
 from workspace import ExecutionPolicy, snapshot, table_box
 
 logger = logging.getLogger("moveit-api.interface")
@@ -117,6 +128,15 @@ class PlanResult:
     joint_names: list[str] = field(default_factory=list)
     points: list[TrajectoryPoint] = field(default_factory=list)
     plan_id: Optional[str] = None
+    error: Optional[str] = None
+
+
+@dataclass
+class CartesianPlanResult(PlanResult):
+    fraction: float = 0.0
+    max_joint_jump: float = 0.0
+    path_length_m: Optional[float] = None
+    warnings: list[str] = field(default_factory=list)
 
 
 class MoveItInterface:
@@ -129,6 +149,9 @@ class MoveItInterface:
       nessuna esecuzione), serializzati con un lock non bloccante (una
       pianificazione alla volta). Il risultato include la traiettoria calcolata.
     """
+
+    _ACCEL_RETRY_SEC = 5.0
+    _CARTESIAN_TIMEOUT_SEC = 30.0
 
     def __init__(
         self,
@@ -165,11 +188,19 @@ class MoveItInterface:
         self._joint_state_lock = threading.Lock()
         self._latest_joint_state: Optional[JointState] = None
 
+        self._accel_lock = threading.Lock()
+        self._accel_status: Optional[dict[str, Any]] = None
+        self._accel_thread: Optional[threading.Thread] = None
+        self._accel_next_try = 0.0
+
         self._move_action_client = ActionClient(
             node, MoveGroup, f"{self._ns}/move_action"
         )
         self._fk_client = node.create_client(
             GetPositionFK, f"{self._ns}/compute_fk"
+        )
+        self._cartesian_client = node.create_client(
+            GetCartesianPath, f"{self._ns}/compute_cartesian_path"
         )
         self._get_params_client = node.create_client(
             GetParameters, f"{self._ns}/move_group/get_parameters"
@@ -304,9 +335,64 @@ class MoveItInterface:
             "busy": self.is_busy,
             "current_operation": self._current_operation,
             "discovery_error": self._discovery_error,
+            "acceleration_limits": self.acceleration_limits(),
             'mode': self.policy.mode,
             'target': ('simulator' if os.getenv('ROBOT_STATE_URL') else 'cobot') if self.policy.mode == 'cobot' else (
                 'disabled' if self.policy.mode == 'none' else ('ROS fake' if os.getenv('USE_FAKE_HARDWARE', 'true') == 'true' else 'ROS hardware')),
+        }
+
+    def acceleration_limits(self) -> dict[str, Any]:
+        """
+        Limiti di accelerazione noti a move_group: {defined, missing_joints, message}.
+
+        Non blocca mai: la lettura dei parametri avviene in un thread, al più ogni
+        _ACCEL_RETRY_SEC; finché non riesce (o se move_group non risponde) defined
+        è None. Dopo la prima lettura riuscita il risultato resta in cache.
+        """
+        with self._accel_lock:
+            if self._accel_status is not None:
+                return self._accel_status
+            if self._accel_thread is None or not self._accel_thread.is_alive():
+                if time.monotonic() >= self._accel_next_try:
+                    self._accel_thread = threading.Thread(
+                        target=self._refresh_acceleration_limits,
+                        name="moveit-accel-limits", daemon=True,
+                    )
+                    self._accel_thread.start()
+        return {"defined": None, "missing_joints": [], "message": None}
+
+    def _refresh_acceleration_limits(self) -> None:
+        try:
+            joints = FR3_JOINT_NAMES
+            if self._srdf is not None:
+                group = self._srdf.groups.get(self.default_group())
+                joints = tuple(group.joint_names) if group and group.joint_names else joints
+            values = self._read_move_group_params(acceleration_param_names(joints))
+            status = acceleration_limits_status(values, joints)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Lettura limiti di accelerazione non riuscita: %s", exc)
+            with self._accel_lock:
+                self._accel_next_try = time.monotonic() + self._ACCEL_RETRY_SEC
+            return
+        with self._accel_lock:
+            self._accel_status = status
+        if status["defined"] is False:
+            logger.warning(status["message"])
+
+    def _read_move_group_params(self, names: list[str]) -> dict[str, Any]:
+        """Valori dei parametri di move_group (None se non impostati)."""
+        if not self._get_params_client.wait_for_service(timeout_sec=1.0):
+            raise MoveItNotReadyError("move_group/get_parameters non disponibile")
+        response = self._call_service_sync(
+            self._get_params_client, GetParameters.Request(names=names), timeout_sec=2.0
+        )
+        if len(response.values) != len(names):
+            raise RuntimeError("risposta get_parameters incompleta")
+        # ParameterType: 1 bool, 2 integer, 3 double (altri tipi/non impostato -> None)
+        fields = {1: "bool_value", 2: "integer_value", 3: "double_value"}
+        return {
+            name: getattr(value, fields[value.type]) if value.type in fields else None
+            for name, value in zip(names, response.values)
         }
 
     def _external_state(self):
@@ -503,6 +589,205 @@ class MoveItInterface:
             start_joint_positions=start_joint_positions,
         )
 
+    def plan_cartesian(
+        self,
+        waypoints: list[dict],
+        group: Optional[str] = None,
+        link_name: Optional[str] = None,
+        frame_id: Optional[str] = None,
+        speed_factor: float = 0.2,
+        max_step: float = 0.005,
+        jump_threshold: float = 1.0,
+        avoid_collisions: bool = True,
+        min_fraction: float = 1.0,
+        start_joint_positions: Optional[dict[str, float]] = None,
+    ) -> CartesianPlanResult:
+        """
+        Percorso rettilineo del TCP attraverso le pose date (compute_cartesian_path).
+
+        `waypoints`: pose {position:{x,y,z}, orientation:{x,y,z,w} | rpy:[r,p,y]}.
+        `jump_threshold` è il salto massimo di un giunto (rad) tra due punti
+        consecutivi: il controllo è fatto qui, al servizio si passa 0 (disattivo).
+        """
+        options = cartesian_path.validate_options(
+            speed_factor, max_step, jump_threshold, min_fraction, avoid_collisions
+        )
+        if not isinstance(waypoints, (list, tuple)) or not waypoints:
+            raise ValueError("waypoints deve contenere almeno una posa")
+        poses = [cartesian_path.parse_pose(w, f"waypoints[{i}]") for i, w in enumerate(waypoints)]
+
+        group = group or self.default_group()
+        if not group:
+            raise MoveItNotReadyError("nessun planning group disponibile/configurato")
+        link_name = link_name or self.default_eef_link(group)
+        if not link_name:
+            raise ValueError(
+                "impossibile determinare il link end-effector: nessun <end_effector> "
+                "trovato nell'SRDF. Specificare esplicitamente 'link_name' nella richiesta "
+                "oppure impostare MOVEIT_EEF_LINK."
+            )
+        planning_frame = frame_id or (self._srdf.groups[group].base_link if self._srdf and group in self._srdf.groups else None) or "world"
+
+        ros_poses = []
+        for pose in poses:
+            if pose["orientation"] is not None:
+                quat = Quaternion(**pose["orientation"])
+            else:
+                quat = euler_to_quaternion(*pose["rpy"])
+            ros_poses.append(Pose(position=Point(**pose["position"]), orientation=quat))
+
+        if not self._planning_lock.acquire(blocking=False):
+            raise PlanningBusyError("un'altra richiesta di pianificazione è già in corso")
+        try:
+            self._cancel_requested.clear()
+            if not self._cartesian_client.wait_for_service(timeout_sec=self._service_timeout_sec):
+                raise MoveItNotReadyError(f"servizio {self._ns}/compute_cartesian_path non disponibile")
+
+            self.policy.store(None)
+            start_joint_positions, table = self._resolve_start(start_joint_positions)
+            warnings: list[str] = []
+            if table and options["avoid_collisions"]:
+                warnings.append(
+                    "Il piano di lavoro simulato non fa parte della scena di compute_cartesian_path: "
+                    "la collisione col tavolo non è verificata."
+                )
+
+            request = GetCartesianPath.Request()
+            request.header = Header(frame_id=planning_frame)
+            if start_joint_positions:
+                request.start_state = RobotState(
+                    joint_state=JointState(
+                        name=list(start_joint_positions.keys()),
+                        position=[float(v) for v in start_joint_positions.values()],
+                    ),
+                    is_diff=False,
+                )
+            else:
+                request.start_state.is_diff = True
+            request.group_name = group
+            request.link_name = link_name
+            request.waypoints = ros_poses
+            request.max_step = options["max_step"]
+            request.jump_threshold = 0.0
+            request.avoid_collisions = options["avoid_collisions"]
+
+            self._current_operation = "plan_cartesian"
+            started = time.monotonic()
+            response = self._call_service_sync(
+                self._cartesian_client, request, timeout_sec=self._CARTESIAN_TIMEOUT_SEC
+            )
+            elapsed = time.monotonic() - started
+
+            fraction = min(1.0, max(0.0, float(response.fraction)))
+            joint_trajectory = response.solution.joint_trajectory
+            names = list(joint_trajectory.joint_names)
+            raw = [list(p.positions) for p in joint_trajectory.points]
+            jump = cartesian_path.max_joint_jump(raw)
+
+            def failure(code: int, name: str, error: str) -> CartesianPlanResult:
+                return CartesianPlanResult(
+                    success=False, error_code=code, error_name=name, error=error,
+                    planning_time=elapsed, fraction=fraction, max_joint_jump=jump,
+                    warnings=warnings,
+                )
+
+            error_val = response.error_code.val
+            if error_val != MoveItErrorCodes.SUCCESS:
+                name = error_code_name(error_val)
+                return failure(error_val, name, f"compute_cartesian_path fallito: {name}")
+            if len(raw) < 2:
+                return failure(-1, "PATH_EMPTY", "MoveIt non ha trovato nessun tratto di percorso cartesiano.")
+            incomplete = cartesian_path.fraction_message(fraction, options["min_fraction"])
+            if incomplete:
+                return failure(-1, "PATH_INCOMPLETE", incomplete)
+            if jump > options["jump_threshold"]:
+                return failure(
+                    -2, "JOINT_JUMP",
+                    f"Salto articolare di {jump:.3f} rad tra due punti del percorso "
+                    f"(massimo {options['jump_threshold']:.3f} rad): possibile cambio di configurazione IK.",
+                )
+
+            try:
+                order = [names.index(joint) for joint in FR3_JOINT_NAMES]
+            except ValueError:
+                raise ValueError(
+                    "plan-cartesian richiede il gruppo con i 7 giunti fr3_joint1..7"
+                ) from None
+            ordered = [[row[i] for i in order] for row in raw]
+            timed = cartesian_path.time_parameterize(ordered, options["speed_factor"])
+
+            message = RobotTrajectory()
+            message.joint_trajectory = JointTrajectory(
+                joint_names=list(FR3_JOINT_NAMES),
+                points=[],
+            )
+            points = []
+            for p in timed:
+                nanos = round(p["time_from_start"] * 1e9)
+                message.joint_trajectory.points.append(JointTrajectoryPoint(
+                    positions=p["positions"],
+                    velocities=p["velocities"],
+                    accelerations=p["accelerations"],
+                    time_from_start=Duration(sec=nanos // 10**9, nanosec=nanos % 10**9),
+                ))
+                points.append(TrajectoryPoint(
+                    positions=p["positions"],
+                    velocities=p["velocities"],
+                    accelerations=p["accelerations"],
+                    time_from_start=nanos / 1e9,
+                ))
+
+            path_length = self._cartesian_length(
+                start_joint_positions, link_name, planning_frame, poses, fraction, warnings
+            )
+            return CartesianPlanResult(
+                success=True,
+                error_code=MoveItErrorCodes.SUCCESS,
+                error_name=error_code_name(MoveItErrorCodes.SUCCESS),
+                planning_time=elapsed,
+                joint_names=list(FR3_JOINT_NAMES),
+                points=points,
+                plan_id=self.policy.store(message),
+                fraction=fraction,
+                max_joint_jump=jump,
+                path_length_m=path_length,
+                warnings=warnings,
+            )
+        finally:
+            self._current_operation = None
+            self._planning_lock.release()
+
+    def _cartesian_length(self, start_joint_positions, link_name, frame, poses, fraction, warnings):
+        """Stima della lunghezza (m): spezzata TCP di partenza → waypoint, per la frazione raggiunta."""
+        try:
+            if not start_joint_positions:
+                state = self.latest_joint_state()
+                if state is None:
+                    raise MoveItNotReadyError("nessun /joint_states ricevuto ancora")
+                start_joint_positions = dict(zip(state["name"], state["position"]))
+            if not self._fk_client.wait_for_service(timeout_sec=self._service_timeout_sec):
+                raise MoveItNotReadyError(f"servizio {self._ns}/compute_fk non disponibile")
+            request = GetPositionFK.Request()
+            request.header = Header(frame_id=frame)
+            request.fk_link_names = [link_name]
+            request.robot_state = RobotState(
+                joint_state=JointState(
+                    name=list(start_joint_positions.keys()),
+                    position=[float(v) for v in start_joint_positions.values()],
+                ),
+                is_diff=False,
+            )
+            response = self._call_service_sync(self._fk_client, request)
+            start = response.pose_stamped[0].pose.position
+            corners = [[start.x, start.y, start.z]] + [
+                [p["position"]["x"], p["position"]["y"], p["position"]["z"]] for p in poses
+            ]
+            return cartesian_path.polyline_length(corners) * fraction
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Lunghezza del percorso cartesiano non calcolabile: %s", exc)
+            warnings.append("path_length_m non disponibile: FK della posa di partenza non riuscita.")
+            return None
+
     def cancel(self) -> bool:
         """Richiede l'annullamento dell'azione ROS in corso."""
         self._cancel_requested.set()
@@ -605,14 +890,7 @@ class MoveItInterface:
             goal = MoveGroup.Goal()
             goal.request.group_name = group
             goal.request.goal_constraints = goal_constraints
-            external, table = self._external_state()
-            if external:
-                if start_joint_positions and any(
-                    name in external and not math.isclose(value, external[name], abs_tol=.01)
-                    for name, value in start_joint_positions.items()
-                ):
-                    raise ValueError('Stato simulatore diverso dallo start richiesto: ripianificare')
-                start_joint_positions = {**external, **(start_joint_positions or {})}
+            start_joint_positions, table = self._resolve_start(start_joint_positions)
             scene = goal.planning_options.planning_scene_diff
             scene.is_diff = True
             scene.robot_state.is_diff = True
@@ -673,6 +951,18 @@ class MoveItInterface:
             self._current_goal_handle = None
             self._current_operation = None
             self._planning_lock.release()
+
+    def _resolve_start(self, start_joint_positions):
+        """Start effettivo e piano di lavoro: con il simulatore esterno lo stato è il suo."""
+        external, table = self._external_state()
+        if external:
+            if start_joint_positions and any(
+                name in external and not math.isclose(value, external[name], abs_tol=.01)
+                for name, value in start_joint_positions.items()
+            ):
+                raise ValueError('Stato simulatore diverso dallo start richiesto: ripianificare')
+            start_joint_positions = {**external, **(start_joint_positions or {})}
+        return start_joint_positions, table
 
     def _send_goal_sync(self, goal_msg, timeout_sec: float = 120.0, client=None):
         if self._cancel_requested.is_set():

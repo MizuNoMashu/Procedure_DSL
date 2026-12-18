@@ -1,8 +1,20 @@
-"""On-demand ROS driver lifecycle for one MoveIt plan-and-execute task."""
+"""On-demand ROS driver lifecycle for one MoveIt plan-and-execute task.
+
+Contratto Cobot ``POST /acquire`` (campo opzionale ``joint_positions``): la
+risposta può includere, oltre a ``lease_id`` e ``robot_ip``, i 7 giunti letti
+da Cobot prima di cedere la FCI, in ordine fr3_joint1..7 e in radianti
+(``"joint_positions": [q1, ..., q7]``). Su hardware il driver è pronto solo
+quando /joint_states coincide con essi entro MOVEIT_DRIVER_JOINT_TOLERANCE
+(default 0,05 rad): il primo messaggio arriva da joint_state_publisher con tutti
+i giunti a 0, prima che joint_state_broadcaster pubblichi lo stato reale. Se il
+campo manca, si accetta solo uno stato plausibile (non tutto a zero e dentro i
+limiti FR3).
+"""
 
 from __future__ import annotations
 
 import json
+import math
 import logging
 import os
 import secrets
@@ -12,6 +24,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+
+from fr3_limits import FR3_JOINT_NAMES, FR3_Q_MAX, FR3_Q_MIN
 
 logger = logging.getLogger("moveit-api.task-lease")
 
@@ -25,11 +39,13 @@ class MoveItTaskLease:
         self._ttl = float(os.getenv("MOVEIT_PLAN_TTL", "60"))
         self._start_timeout = float(os.getenv("MOVEIT_DRIVER_START_TIMEOUT", "120"))
         self._stop_timeout = float(os.getenv("MOVEIT_DRIVER_STOP_TIMEOUT", "30"))
+        self._joint_tolerance = float(os.getenv("MOVEIT_DRIVER_JOINT_TOLERANCE", "0.05"))
         self._cobot_url = os.getenv("COBOT_DELEGATION_URL", "").rstrip("/")
         self._robot_ip = os.getenv("FRANKA_ROBOT_IP", "172.16.0.2")
         self._lock = threading.RLock()
         self._process: subprocess.Popen | None = None
         self._cobot_lease_id: str | None = None
+        self._cobot_joint_positions: list[float] | None = None
         self._release_timer: threading.Timer | None = None
         self._busy = False
         self._state = "idle"
@@ -166,6 +182,7 @@ class MoveItTaskLease:
         if not self._hardware:
             return
         lease_id = secrets.token_urlsafe(32)
+        self._cobot_joint_positions = None
         self._cobot_lease_id = lease_id
         response = self._post_json(
             f"{self._cobot_url}/acquire",
@@ -177,6 +194,7 @@ class MoveItTaskLease:
         if not isinstance(robot_ip, str) or not robot_ip:
             raise RuntimeError("Cobot non ha restituito l'indirizzo del robot ceduto.")
         self._robot_ip = robot_ip
+        self._cobot_joint_positions = self._parse_joint_positions(response.get("joint_positions"))
         self._state = "cobot_released"
 
     def _start_driver(self) -> None:
@@ -211,13 +229,44 @@ class MoveItTaskLease:
     def _driver_ready(self) -> bool:
         if not self._interface.discover() or not self._interface.action_servers_ready(0.1):
             return False
-        if self._interface.latest_joint_state() is None:
+        joint_state = self._interface.latest_joint_state()
+        if joint_state is None:
             return False
         nodes = self._ros_node.get_node_names_and_namespaces()
-        return any(
-            node_name == "controller_manager"
-            for node_name, _namespace in nodes
-        )
+        if not any(node_name == "controller_manager" for node_name, _namespace in nodes):
+            return False
+        if not self._hardware:
+            return True
+        return self._joint_state_from_robot(joint_state)
+
+    @staticmethod
+    def _parse_joint_positions(value) -> list[float] | None:
+        if value is None:
+            return None
+        if (
+            isinstance(value, list) and len(value) == 7
+            and all(type(q) in (int, float) and math.isfinite(q) for q in value)
+        ):
+            return [float(q) for q in value]
+        logger.warning("joint_positions di Cobot ignorato: attesi 7 numeri finiti")
+        return None
+
+    def _joint_state_from_robot(self, joint_state) -> bool:
+        """True se /joint_states riflette il robot reale e non il valore iniziale a zero."""
+        try:
+            by_name = dict(zip(joint_state["name"], joint_state["position"]))
+            q = [float(by_name[name]) for name in FR3_JOINT_NAMES]
+        except (KeyError, TypeError, ValueError):
+            return False
+        if not all(math.isfinite(v) for v in q) or all(abs(v) < 1e-6 for v in q):
+            return False
+        expected = self._cobot_joint_positions
+        if expected is not None:
+            return all(abs(a - b) <= self._joint_tolerance for a, b in zip(q, expected))
+        # Senza lo stato di Cobot: un giunto fuori dai limiti FR3 (es. il giunto 4 a 0)
+        # indica il valore predefinito di joint_state_publisher, non il robot.
+        margin = self._joint_tolerance
+        return all(lo - margin <= v <= hi + margin for v, lo, hi in zip(q, FR3_Q_MIN, FR3_Q_MAX))
 
     def _release_locked(self) -> None:
         self._cancel_release_timer()
@@ -234,6 +283,7 @@ class MoveItTaskLease:
                         f"Cobot non ha confermato il ripristino FCI: {response}"
                     )
                 self._cobot_lease_id = None
+            self._cobot_joint_positions = None
             self._state = "idle"
             self._last_error = None
         except Exception as exc:

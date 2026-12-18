@@ -42,6 +42,12 @@ RUN apt-get update && \
       -y && \
     rm -rf /var/lib/apt/lists/*
 
+# Limiti di accelerazione FR3: il launch upstream non li passa a move_group
+# (MoveIt userebbe 1 rad/s^2). Va applicato prima della build.
+COPY joint_limits.yaml apply_joint_limits.py /tmp/joint_limits/
+RUN python3 /tmp/joint_limits/apply_joint_limits.py \
+      /franka_ros2_ws/src/franka_fr3_moveit_config
+
 RUN source /opt/ros/humble/setup.bash && \
     colcon build \
       --symlink-install \
@@ -54,7 +60,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN python3 -m pip install --no-cache-dir -r requirements.txt
 
-COPY app.py workspace.py task_lease.py ./
+COPY app.py workspace.py task_lease.py fr3_limits.py cartesian_path.py ./
 COPY routes.py .
 COPY moveit_client ./moveit_client
 COPY entrypoint.sh .

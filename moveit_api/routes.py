@@ -1,11 +1,15 @@
 """
 Pianificazione e, solo in modalità ros, esecuzione esplicita dell'ultimo piano.
+
+POST /moveit/plan-joint, /plan-named, /plan-pose (obiettivo per OMPL) e
+/plan-cartesian (retta del TCP con compute_cartesian_path).
 """
 
 from __future__ import annotations
 
 from flask import Blueprint, jsonify, request
 
+import cartesian_path
 from moveit_client.interface import MoveItNotReadyError, PlanningBusyError, error_code_name, MoveItErrorCodes
 
 moveit_bp = Blueprint("moveit", __name__, url_prefix="/moveit")
@@ -59,7 +63,18 @@ def _busy():
 
 def _plan_result_response(result):
     status_code = 200 if result.success else 422
+    extra = {}
+    if getattr(result, "error", None) is not None:
+        extra["error"] = result.error
+    if getattr(result, "fraction", None) is not None:
+        extra.update(
+            fraction=result.fraction,
+            max_joint_jump=result.max_joint_jump,
+            path_length_m=result.path_length_m,
+            warnings=result.warnings,
+        )
     return jsonify({
+        **extra,
         "success": result.success,
         'plan_id': result.plan_id,
         'executor': _interface.policy.mode,
@@ -274,6 +289,56 @@ def plan_pose():
                     if start_joint_positions else None
                 ),
             )
+        )
+    except PlanningBusyError:
+        return _busy()
+    except MoveItNotReadyError as exc:
+        return jsonify({'error': str(exc)}), 503
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"error": str(exc)}), 500
+
+    return _plan_result_response(result)
+
+
+@moveit_bp.route("/plan-cartesian", methods=["POST"])
+def plan_cartesian():
+    """
+    Percorso rettilineo del TCP (compute_cartesian_path), temporizzato da fermo a fermo.
+    Body:
+      waypoints             : [{position:{x,y,z}, rpy:[r,p,y] | orientation:{x,y,z,w}}, ...]
+                              (almeno una posa; una sola = bersaglio)
+      position, rpy|orientation : in alternativa a waypoints, una posa singola al livello superiore
+      group, link_name, frame_id : come /moveit/plan-pose (opzionali)
+      speed_factor          : float (0,1] (default 0.2)
+      max_step              : metri tra i punti del percorso, (0, 0.05] (default 0.005)
+      jump_threshold        : salto massimo di un giunto tra due punti, in rad (default 1.0)
+      avoid_collisions      : bool (default true)
+      min_fraction          : frazione minima di percorso raggiunta, (0,1] (default 1.0)
+      start_joint_positions : vedi /moveit/plan-joint (opzionale)
+    Risposta: come gli altri plan-* più fraction, max_joint_jump, path_length_m, warnings
+    e, se success è false, error leggibile (error_name PATH_INCOMPLETE, JOINT_JUMP, ...).
+    """
+    if not _planning_available():
+        return _not_ready()
+
+    body = request.get_json(silent=True) or {}
+    try:
+        params = cartesian_path.parse_request(body)
+        start_joint_positions = body.get("start_joint_positions")
+        if start_joint_positions is not None and not isinstance(start_joint_positions, dict):
+            raise ValueError("start_joint_positions deve essere un oggetto {joint_name: valore}")
+        start = (
+            {k: float(v) for k, v in start_joint_positions.items()}
+            if start_joint_positions else None
+        )
+    except (ValueError, TypeError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    try:
+        result = _plan_with_task_lease(
+            lambda: _interface.plan_cartesian(start_joint_positions=start, **params)
         )
     except PlanningBusyError:
         return _busy()

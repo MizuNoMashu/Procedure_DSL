@@ -43,7 +43,7 @@ const MoveItFlow = (() => {
     checkStop(version);
     const actual = await readPositions();
     checkStop(version);
-    if (start.some((q,i)=>!Number.isFinite(actual[i]) || Math.abs(q-actual[i]) > .01)) {
+    if (start.some((q,i)=>!Number.isFinite(actual[i]) || Math.abs(q-actual[i]) > .005)) {
       throw new Error('Il robot non è più nella posizione iniziale: ripianificare.');
     }
   }

@@ -83,6 +83,18 @@
     .roll-warning { margin-top:10px; padding:8px 10px; border-radius:8px; background:#fff4e0; color:#855613; border:1px solid #f0d49a; font-size:.78rem; }
     .roll-warning:empty { display:none; }
     .step-pose-tools { display:flex; gap:7px; align-items:center; flex-wrap:wrap; margin-top:10px; padding-top:9px; border-top:1px dashed #e1e8ea; }
+    .notice-bar { display:flex; flex-direction:column; gap:6px; margin-bottom:14px; }
+    .notice-bar:empty { display:none; }
+    .notice { padding:9px 12px; border-radius:8px; background:#fff4e0; border:1px solid #f0d49a; color:#855613; font-size:.82rem; }
+    .notice.error { background:#fff0ee; border-color:#e6c9c9; color:#a2372d; }
+    .popup-backdrop { position:fixed; inset:0; background:#0d1b2066; display:grid; place-items:center; z-index:20000; }
+    .popup { width:min(560px, calc(100vw - 32px)); background:#fff; border-radius:12px; border-top:6px solid #d32f2f; padding:18px 20px; box-shadow:0 12px 40px #0006; }
+    .popup.warning { border-top-color:#e8a132; }
+    .popup h3 { font-size:1.05rem; margin-bottom:10px; }
+    .popup p { white-space:pre-wrap; overflow-wrap:anywhere; color:#33444a; font-size:.88rem; max-height:50vh; overflow:auto; }
+    .popup .toolbar { margin-top:16px; justify-content:flex-end; }
+    .chain-option { display:flex; align-items:center; gap:6px; margin-top:10px; font-size:.78rem; color:#27535c; }
+    .note-row input { width:100%; }
     @media (max-width:800px) { .grid { grid-template-columns:1fr; } nav { overflow-x:auto; } main { padding:17px 12px 40px; } }
   </style>
 </head>
@@ -94,6 +106,7 @@
 </nav>
 <main>
   <h1>Trajectory Builder</h1>
+  <div id="notice-bar" class="notice-bar" aria-live="polite"></div>
   <p class="subhead">Componi una sequenza ordinata di movimenti (MoveIt o diretti) e operazioni del gripper; poi configura i parametri e avviala in sequenza.</p>
 
   <div class="grid">
@@ -171,6 +184,7 @@
         <div class="tools">
           <button onclick="addStep('moveit_pose')">＋ MoveIt · posa cartesiana</button>
           <button onclick="addStep('moveit_joint')">＋ MoveIt · giunti</button>
+          <button onclick="addStep('moveit_line')">＋ MoveIt · linea retta</button>
           <button onclick="addStep('cartesian_pose')">＋ Movimento cartesiano</button>
           <button onclick="addStep('cartesian_relative')">＋ Relativo cartesiano</button>
           <button onclick="addStep('joint_absolute')">＋ Movimento articolare</button>
@@ -185,6 +199,7 @@
           <button onclick="addStep('joint_impedance')">＋ Impedenza articolare</button>
           <button onclick="addStep('pick_place')">＋ Pick &amp; Place</button>
           <button onclick="addStep('pick_place_moveit')">＋ Pick &amp; Place MoveIt</button>
+          <button onclick="addStep('force_contact')">＋ Muovi fino al contatto</button>
           <button onclick="addStep('force_press')">＋ Forza · spinta</button>
           <button onclick="addStep('force_insert')">＋ Forza · inserimento</button>
           <button onclick="addStep('force_screw')">＋ Forza · avvitamento</button>
@@ -205,6 +220,11 @@
           <button id="recover-pipeline" onclick="recoverFromPipeline()" title="Recovery automatico degli errori del robot (necessario dopo uno STOP)">Recovery</button>
           <button id="stop-pipeline" class="danger" onclick="stopPipeline()" title="Ferma subito il movimento in corso e interrompe la pipeline (arresto software, non è il pulsante di emergenza)">⏹ STOP</button>
         </div></div>
+      <div class="toolbar" style="margin-bottom:10px">
+        <button onclick="saveSequence()" title="Salva tutti i blocchi in un file .json">💾 Salva sequenza</button>
+        <button onclick="document.getElementById('sequence-file-input').click()" title="Carica una sequenza da un file .json">📂 Carica sequenza</button>
+        <input id="sequence-file-input" type="file" accept=".json,application/json" hidden>
+      </div>
       <div id="pipeline-empty" class="pipeline-empty">Aggiungi un movimento o un comando del gripper per iniziare.</div>
       <div id="pipeline-steps"></div>
       <div id="pipeline-activity" hidden>
@@ -214,6 +234,7 @@
       </div>
       <div id="pipeline-actions" class="toolbar" hidden style="margin-top:15px">
         <button id="run-pipeline" class="primary" onclick="runPipeline()">▶ Esegui pipeline</button>
+        <button id="resume-pipeline" class="primary" onclick="resumePipeline()" hidden>▶ Riprendi</button>
         <button onclick="clearPipeline()">Svuota</button>
       </div>
       <div id="pipeline-result" class="result" aria-live="polite"></div>
@@ -230,6 +251,7 @@
   const TYPE_INFO = {
     moveit_pose: { title: 'MoveIt · Posa cartesiana', kind: 'move' },
     moveit_joint: { title: 'MoveIt · Posizione articolare', kind: 'move' },
+    moveit_line: { title: 'MoveIt · Linea retta', kind: 'move' },
     cartesian_pose: { title: 'Movimento cartesiano assoluto', kind: 'move' },
     cartesian_relative: { title: 'Movimento cartesiano relativo', kind: 'move' },
     joint_absolute: { title: 'Movimento articolare assoluto', kind: 'move' },
@@ -244,6 +266,7 @@
     joint_impedance: { title: 'Movimento articolare in impedenza', kind: 'move' },
     pick_place: { title: 'Pick & Place', kind: 'move' },
     pick_place_moveit: { title: 'Pick & Place guidato da MoveIt', kind: 'move' },
+    force_contact: { title: 'Movimento fino al contatto', kind: 'force' },
     force_press: { title: 'Forza · Spinta', kind: 'force' },
     force_insert: { title: 'Forza · Inserimento', kind: 'force' },
     force_screw: { title: 'Forza · Avvitamento', kind: 'force' },
@@ -251,8 +274,36 @@
   };
   const JOINT_LABELS = ['J1 · Base','J2 · Spalla','J3 · Gomito','J4 · Polso 1','J5 · Polso 2','J6 · Polso 3','J7 · Flangia'];
   const JOINT_LIMITS = [[-2.897,2.897],[-1.763,1.763],[-2.897,2.897],[-3.072,-0.070],[-2.897,2.897],[-0.018,3.753],[-2.897,2.897]];
-  let steps = [];
-  let nextId = 1;
+  const STEPS_KEY = 'pipelineSteps';
+  // Restituisce i blocchi salvati nel browser, scartando quelli di tipo sconosciuto o malformati.
+  function loadSavedSteps(raw) {
+    let saved;
+    try { saved = JSON.parse(raw || 'null'); } catch { return []; }
+    if (!saved || !Array.isArray(saved.steps)) return [];
+    const seen = new Set();
+    const loaded = [];
+    for (const item of saved.steps) {
+      if (!item || !TYPE_INFO[item.type] || !item.params || typeof item.params !== 'object') continue;
+      const id = Number.isInteger(item.id) && item.id > 0 && !seen.has(item.id) ? item.id : null;
+      if (id === null) continue;
+      seen.add(id);
+      // JSON.stringify trasforma NaN (campo vuoto) in null: il campo torna al valore di default
+      const params = Object.fromEntries(Object.entries(item.params).filter(([, value]) => value !== null));
+      delete params.segment_duration;  // sostituita da duration_mode / total_duration
+      loaded.push({ id, type: item.type, params, ...(item.source ? { source: item.source } : {}) });
+    }
+    return loaded;
+  }
+  let steps = loadSavedSteps(localStorage.getItem(STEPS_KEY));
+  let nextId = steps.reduce((max, step) => Math.max(max, step.id), 0) + 1;
+  function persistSteps() {
+    try {
+      if (steps.length) localStorage.setItem(STEPS_KEY, JSON.stringify({ version: 1, steps }));
+      else localStorage.removeItem(STEPS_KEY);
+    } catch (error) {
+      console.warn('Impossibile salvare la sequenza nel browser', error);
+    }
+  }
   let running = false;
   let activeStepId = null;
   let telemetryPolling = false;
@@ -284,13 +335,71 @@
   const cobot = (method, path, body) => requestJson(PROXY, method, path, body);
   const moveit = (method, path, body) => requestJson(MOVEIT_PROXY, method, path, body);
 
+  const notices = new Map();
+  function setNotice(key, text, kind = 'warning') {
+    if (text) notices.set(key, { text, kind }); else notices.delete(key);
+    document.getElementById('notice-bar').innerHTML = [...notices.values()]
+      .map(({ text, kind }) => `<div class="notice ${kind === 'error' ? 'error' : ''}">${text.replace(/[<&]/g, ch => ch === '<' ? '&lt;' : '&amp;')}</div>`).join('');
+  }
+  const shownPopups = new Map();
+  // Finestra bloccante per gli esiti che l'operatore non deve perdere; la stessa non si ripete entro 15 s.
+  function showPopup(title, message, kind = 'error') {
+    const key = `${title}|${message}`;
+    if (Date.now() - (shownPopups.get(key) || 0) < 15000) return;
+    shownPopups.set(key, Date.now());
+    const backdrop = document.createElement('div');
+    backdrop.className = 'popup-backdrop';
+    const box = document.createElement('div');
+    box.className = `popup ${kind === 'warning' ? 'warning' : ''}`;
+    box.setAttribute('role', 'alertdialog');
+    const heading = document.createElement('h3');
+    heading.textContent = title;
+    const text = document.createElement('p');
+    text.textContent = message;
+    const actions = document.createElement('div');
+    actions.className = 'toolbar';
+    const close = document.createElement('button');
+    close.className = 'primary';
+    close.textContent = 'OK';
+    close.addEventListener('click', () => backdrop.remove());
+    actions.appendChild(close);
+    box.append(heading, text, actions);
+    backdrop.appendChild(box);
+    document.body.appendChild(backdrop);
+    close.focus();
+  }
+  function popupForError(error) {
+    if (error && POPUP_TITLES[error.code]) showPopup(POPUP_TITLES[error.code], error.message);
+  }
+  let moveitNoticeTimer = null;
+  // MoveIt senza limiti di accelerazione usa 1 rad/s² di default: i tempi dei piani non sono affidabili
+  function checkAccelerationLimits(status) {
+    const limits = status && status.acceleration_limits;
+    if (!limits || limits.defined !== false) {
+      if (limits && limits.defined === true) setNotice('acceleration', '');
+      return;
+    }
+    setNotice('acceleration', limits.message || 'MoveIt: limiti di accelerazione non definiti.');
+    showPopup('MoveIt: limiti di accelerazione mancanti', limits.message || 'MoveIt: limiti di accelerazione non definiti.', 'warning');
+  }
+  async function refreshMoveItNotices() {
+    const { ok, data } = await moveit('GET', 'moveit/status');
+    if (ok) checkAccelerationLimits(data);
+    // il valore reale arriva dopo la prima lettura dei parametri di move_group
+    if (!ok || !data.acceleration_limits || data.acceleration_limits.defined === null) moveitNoticeTimer = setTimeout(refreshMoveItNotices, 10000);
+  }
+
   async function refreshRobotStatus() {
     const { ok, data } = await cobot('GET', 'api/robot/status');
     const online = ok && data.connected;
     const dot = document.getElementById('robot-dot');
     const faulted = data.mode === 'error_locked';
-    dot.className = `dot ${faulted ? 'busy' : (online ? (data.busy ? 'busy' : 'online') : '')}`;
-    document.getElementById('robot-status').textContent = !ok ? 'Servizio cobot non raggiungibile' : (!online ? 'Robot non connesso' : (faulted ? 'Robot in ERROR_LOCKED' : (data.busy ? 'Robot occupato' : 'Robot connesso')));
+    const lost = online && data.connection_lost === true;
+    dot.className = `dot ${faulted || lost ? 'busy' : (online ? (data.busy ? 'busy' : 'online') : '')}`;
+    document.getElementById('robot-status').textContent = !ok ? 'Servizio cobot non raggiungibile' : (!online ? 'Robot non connesso' : (lost ? 'Connessione al robot persa' : (faulted ? 'Robot in ERROR_LOCKED: premere Recovery' : (data.busy ? 'Robot occupato' : 'Robot connesso'))));
+    const lostText = `Connessione al robot persa${data.connection_error ? ` (${data.connection_error})` : ''}: usare Disconnect e poi Connect.`;
+    setNotice('connection', lost ? lostText : '', 'error');
+    if (lost) showPopup(POPUP_TITLES.connection_lost, lostText);
     document.getElementById('robot-mode').textContent = data.mode || '';
     document.getElementById('robot-operation').textContent = data.busy
       ? `Operazione attiva: ${data.current_operation || activeStepTitle() || 'operazione hardware'}${Number.isFinite(data.progress) ? ` · ${data.progress.toFixed(1)}%` : ''}`
@@ -454,16 +563,35 @@
     refreshRobotStatus();
   }
 
-  const MOVE_TYPES = ['moveit_pose','moveit_joint','cartesian_pose','cartesian_relative','joint_absolute','joint_relative','move_home','joint_impedance','pick_place','pick_place_moveit'];
-  const FORCE_TYPES = ['force_press','force_insert','force_screw'];
+  const MOVE_TYPES = ['moveit_pose','moveit_joint','moveit_line','cartesian_pose','cartesian_relative','joint_absolute','joint_relative','move_home','joint_impedance','pick_place','pick_place_moveit'];
+  const FORCE_TYPES = ['force_contact','force_press','force_insert','force_screw'];
   const GRIPPER_TYPES = ['gripper_home','gripper_open','gripper_grasp','gripper_release','gripper_close','gripper_stop'];
   const SETUP_TYPES = ['collision_behavior'];
   const TYPE_GROUPS = { move: MOVE_TYPES, force: FORCE_TYPES, gripper: GRIPPER_TYPES, setup: SETUP_TYPES };
-  const RERENDER_PARAMS = ['execution', 'regrasp_mode', 'passes'];
+  const RERENDER_PARAMS = ['execution', 'regrasp_mode', 'passes', 'duration_mode'];
+  // blocchi che si possono unire in un solo percorso raccordato (tutti si riducono a waypoint articolari)
+  const CHAINABLE = ['moveit_pose', 'moveit_joint', 'moveit_line', 'joint_absolute', 'move_home'];
+  const HOME_Q = [0.059821926057338715, -0.7743019461631775, -0.023823734372854233, -2.373579978942871, -0.037449367344379425, 1.5682077407836914, 0.8321403861045837];
+  const POPUP_TITLES = {
+    limits_rejected: 'Limiti di giunto o di accelerazione non rispettati',
+    safety_rule: 'Movimento interrotto da una regola di sicurezza',
+    reflex: 'Il robot è andato in Reflex',
+    collision: 'Collisione rilevata',
+    connection_lost: 'Connessione al robot persa',
+    gripper_not_homed: 'Gripper non inizializzato',
+  };
+  class OperationError extends Error {
+    constructor(message, code) { super(message); this.code = code || null; }
+  }
+  // errore di un'operazione cobot: il messaggio dice giunto, istante e valore, il codice decide il popup
+  function operationError(last, fallback = 'Esito del movimento non confermato') {
+    return new OperationError((last && last.error) || fallback, last && last.error_code);
+  }
   const HOME_JOINTS = [0, -0.785, 0, -2.356, 0, 1.571, 0.785];
   const THRESHOLD_KEYS = ['lower_torque', 'upper_torque', 'lower_force', 'upper_force'];
   function addStep(type) {
     if (running) return;
+    resumeIndex = null;
     steps.push({ id: nextId++, type, params: {} });
     renderPipeline();
   }
@@ -496,10 +624,13 @@
       const method = p.execution || 'auto';
       const options = {auto:'Automatico (ROS o Cobot)',timed:'Cobot · tempi MoveIt',fly:'Cobot · Fly-by',point:'Cobot · punto-punto'};
       const selector = `<div class="col"><label>Esecuzione</label><select data-param="execution">${Object.entries(options).map(([key,label])=>`<option value="${key}" ${method===key?'selected':''}>${label}</option>`).join('')}</select></div>`;
-      const seconds = ['fly','point'].includes(method) ? field('segment_duration','Secondi per punto',num('segment_duration',.7),{min:.5,max:30,step:.1}) : '';
-      const blend = method==='fly' ? field('blend_radius','Raccordo (rad)',num('blend_radius',.15),{min:0,max:1}) : '';
-      const hint = method === 'fly' ? 'Fly raccorda i punti e può modificare il percorso.' : method === 'point' ? 'Arresto a ogni waypoint.' : 'Esecuzione continua con i tempi di MoveIt.';
-      return `<div class="step-fields">${selector}${seconds}${blend}</div><p class="hint">${hint}</p>` + movementFields(step,num);
+      const timedByDuration = ['fly','point'].includes(method);
+      const durationMode = p.duration_mode || 'moveit';
+      const durationSelector = timedByDuration ? `<div class="col"><label>Durata</label><select data-param="duration_mode"><option value="moveit" ${durationMode==='moveit'?'selected':''}>Tempi di MoveIt (con speed factor)</option><option value="custom" ${durationMode==='custom'?'selected':''}>Durata totale scelta</option></select></div>` : '';
+      const seconds = timedByDuration && durationMode === 'custom' ? field('total_duration','Durata totale (s)',num('total_duration',10),{min:.5,max:600,step:.5}) : '';
+      const blend = method==='fly' ? field('blend_radius','Raccordo (rad)',num('blend_radius',.15),{min:0,max:1}) + field('simplify_tolerance','Semplifica percorso (rad)',num('simplify_tolerance',.03),{min:0,max:.5,step:.01}) : '';
+      const hint = method === 'fly' ? 'Fly raccorda pochi punti estratti dalla traiettoria (semplificazione) e può discostarsi dal percorso di MoveIt. La durata viene allungata se i limiti del FR3 lo richiedono.' : method === 'point' ? 'Arresto a ogni waypoint, in un solo controllo; la durata è divisa tra i tratti in base alla distanza.' : 'Esecuzione continua con i tempi di MoveIt.';
+      return `<div class="step-fields">${selector}${durationSelector}${seconds}${blend}</div><p class="hint">${hint}</p>` + movementFields(step,num);
     }
     return movementFields(step,num);
   }
@@ -507,6 +638,8 @@
     switch (step.type) {
       case 'moveit_pose':
         return `<div class="step-fields">${field('x','X (m)',num('x',0.4),{step:0.001})}${field('y','Y (m)',num('y',0),{step:0.001})}${field('z','Z (m)',num('z',0.4),{step:0.001})}${field('roll','Roll (rad)',num('roll',defaultRoll()))}${field('pitch','Pitch (rad)',num('pitch',0))}${field('yaw','Yaw (rad)',num('yaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}</div>`;
+      case 'moveit_line':
+        return `<p class="hint">Pianifica con computeCartesianPath: il TCP segue una linea retta (senza cambiare configurazione dei giunti) con controllo delle collisioni. Usalo per avvicinamenti, prese, rilasci e risalite.</p><div class="step-fields">${field('x','X (m)',num('x',0.4),{step:0.001})}${field('y','Y (m)',num('y',0),{step:0.001})}${field('z','Z (m)',num('z',0.4),{step:0.001})}${field('roll','Roll (rad)',num('roll',defaultRoll()))}${field('pitch','Pitch (rad)',num('pitch',0))}${field('yaw','Yaw (rad)',num('yaw',0))}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}${field('max_step_mm','Passo massimo (mm)',num('max_step_mm',5),{min:1,max:50,step:1})}<div class="col"><label>&nbsp;</label><label style="display:flex;align-items:center;gap:5px;font-size:.78rem"><input type="checkbox" data-param="avoid_collisions" ${step.params.avoid_collisions === false ? '' : 'checked'}> evita collisioni</label></div></div>`;
       case 'moveit_joint':
         return `${jointFields('q', JOINT_LABELS.map((_, i) => num(`q${i}`, [0,-0.785,0,-2.356,0,1.571,0.785][i])))}<div class="step-fields">${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}</div>`;
       case 'cartesian_pose':
@@ -532,7 +665,7 @@
         const pose = (prefix, label, y) => `<p class="hint"><b>${label}</b></p><div class="step-fields">${field(`${prefix}_x`,'X (m)',num(`${prefix}_x`,0.4),{step:0.001})}${field(`${prefix}_y`,'Y (m)',num(`${prefix}_y`,y),{step:0.001})}${field(`${prefix}_z`,'Z (m)',num(`${prefix}_z`,0.4),{step:0.001})}${field(`${prefix}_roll`,'Roll (rad)',num(`${prefix}_roll`,defaultRoll()))}${field(`${prefix}_pitch`,'Pitch (rad)',num(`${prefix}_pitch`,0))}${field(`${prefix}_yaw`,'Yaw (rad)',num(`${prefix}_yaw`,0))}</div>`;
         return `<p class="hint">Homing e apertura gripper, raggiungimento della presa con MoveIt, grasp, trasporto alla destinazione e rilascio.</p>${pose('start','Posizione iniziale oggetto',0)}${pose('end','Posizione finale oggetto',0.2)}<div class="step-fields">${field('width_mm','Larghezza oggetto (mm)',num('width_mm',40),{min:0,max:80,step:1})}${field('force','Forza grasp (N)',num('force',60),{min:1,max:140,step:1})}${field('speed_factor','Speed factor',num('speed_factor',0.2),{min:0.01,max:1})}</div>`;
       }
-      case 'force_press': case 'force_insert': case 'force_screw': return forceFields(step, num);
+      case 'force_contact': case 'force_press': case 'force_insert': case 'force_screw': return forceFields(step, num);
       case 'collision_behavior': {
         const text = (key, label, placeholder) => `<div class="col wide"><label>${label}</label><input type="text" data-param="${key}" value="${String(step.params[key] || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}" placeholder="${placeholder}" style="width:100%"></div>`;
         return `<p class="hint">Soglie come array JSON di 7 numeri; lascia vuoto per non modificare.</p><div class="step-fields">${text('lower_torque','lower_torque (Nm)','[20,20,18,18,16,14,12]')}${text('upper_torque','upper_torque (Nm)','[87,87,87,87,12,12,12]')}${text('lower_force','lower_force (N)','[20,20,20,25,25,25,25]')}${text('upper_force','upper_force (N)','[99,99,99,99,99,99,99]')}</div>`;
@@ -541,7 +674,9 @@
     }
   }
   function forceFields(step, num) {
-    const common = `<p class="hint">Torque control: forza lungo l’asse z del tool, impedenza nelle altre direzioni. Una forza oltre il limite di sicurezza ferma il robot.</p><div class="step-fields">${field('force','Forza (N, max 40)',num('force',10),{min:1,max:40,step:0.5})}${field('approach_speed','Avvicinamento (m/s)',num('approach_speed',0.01),{min:0,max:0.05,step:0.005})}${field('approach_dist_mm','Corsa max senza contatto (mm)',num('approach_dist_mm',50),{min:1,max:300,step:1})}${field('lateral_stiffness','Cedevolezza laterale (N/m)',num('lateral_stiffness',300),{min:10,max:2000,step:10})}</div>`;
+    const contact = step.type === 'force_contact';
+    const common = `<p class="hint">${contact ? 'Avanza lungo l’asse z del tool a velocità ridotta e si ferma al contatto senza spingere: utile per trovare la quota reale di appoggio o rilascio.' : 'Torque control: forza lungo l’asse z del tool, impedenza nelle altre direzioni. Una forza oltre il limite di sicurezza ferma il robot.'}</p><div class="step-fields">${field('force', contact ? 'Forza di avanzamento max (N)' : 'Forza (N, max 40)',num('force',contact ? 5 : 10),{min:1,max:40,step:0.5})}${field('approach_speed','Avvicinamento (m/s)',num('approach_speed',0.01),{min:0,max:0.05,step:0.005})}${field('approach_dist_mm','Corsa max senza contatto (mm)',num('approach_dist_mm',50),{min:1,max:300,step:1})}${field('lateral_stiffness','Cedevolezza laterale (N/m)',num('lateral_stiffness',300),{min:10,max:2000,step:10})}</div>`;
+    if (contact) return common;
     if (step.type === 'force_press') {
       return `${common}<div class="step-fields">${field('hold','Mantieni per (s)',num('hold',5),{min:0.5,max:600,step:0.5})}</div>`;
     }
@@ -558,6 +693,7 @@
   }
   function renderPipeline() {
     readParamsFromDom();
+    persistSteps();
     const list = document.getElementById('pipeline-steps');
     list.innerHTML = '';
     document.getElementById('pipeline-empty').hidden = steps.length > 0;
@@ -569,17 +705,20 @@
       card.className = 'step-card';
       if (activityState.get(step.id)) card.classList.add(activityState.get(step.id));
       card.dataset.stepId = step.id;
-      card.innerHTML = `<header class="step-head"><span class="step-index">${index + 1}</span><span class="step-title">${TYPE_INFO[step.type].title}</span><span class="spacer"></span><button class="small" data-action="up" ${index === 0 ? 'disabled' : ''} title="Sposta su">↑</button><button class="small" data-action="down" ${index === steps.length - 1 ? 'disabled' : ''} title="Sposta giù">↓</button><button class="small danger" data-action="remove">Rimuovi</button></header><div class="step-body"><div class="row"><div class="col"><label>Tipo operazione</label><select data-action="type">${TYPE_GROUPS[TYPE_INFO[step.type].kind].map(type => `<option value="${type}" ${step.type === type ? 'selected' : ''}>${TYPE_INFO[type].title}</option>`).join('')}</select></div></div>${paramsMarkup(step)}${stepPoseTools(step)}${CART_TYPES.includes(step.type) || step.type === 'pick_place_moveit' ? '<div class="roll-warning" data-roll-warning></div>' : ''}<div class="result" data-step-result></div></div>`;
+      card.innerHTML = `<header class="step-head"><span class="step-index">${index + 1}</span><span class="step-title">${TYPE_INFO[step.type].title}</span><span class="spacer"></span><button class="small" data-action="run-from" title="Esegui la pipeline a partire da questo blocco">▶ Da qui</button><button class="small" data-action="up" ${index === 0 ? 'disabled' : ''} title="Sposta su">↑</button><button class="small" data-action="down" ${index === steps.length - 1 ? 'disabled' : ''} title="Sposta giù">↓</button><button class="small danger" data-action="remove">Rimuovi</button></header><div class="step-body"><div class="row"><div class="col"><label>Tipo operazione</label><select data-action="type">${TYPE_GROUPS[TYPE_INFO[step.type].kind].map(type => `<option value="${type}" ${step.type === type ? 'selected' : ''}>${TYPE_INFO[type].title}</option>`).join('')}</select></div><div class="col note-row" style="flex:1;min-width:180px"><label>Nota</label><input type="text" data-param="note" value="${String(step.params.note || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}" placeholder="Descrizione del blocco (facoltativa)"></div></div>${paramsMarkup(step)}${chainOption(step)}${stepPoseTools(step)}${CART_TYPES.includes(step.type) || step.type === 'pick_place_moveit' ? '<div class="roll-warning" data-roll-warning></div>' : ''}<div class="result" data-step-result></div></div>`;
       card.addEventListener('change', event => {
         const action = event.target.dataset.action;
         if (action === 'type') {
           readParamsFromDom();
+          const note = step.params.note;
+          resumeIndex = null;
           step.type = event.target.value;
-          step.params = {};
+          step.params = note ? { note } : {};
+          delete step.source;
           renderPipeline();
         } else if (action === 'pose-file') {
           const entry = poseLibrary.find(item => String(item.id) === event.target.value);
-          if (entry) applyPoseToStep(step, entry.pose);
+          if (entry) applyPoseToStep(step, entry.pose, { kind: 'file', name: entry.name });
         } else if (RERENDER_PARAMS.includes(event.target.dataset.param)) {
           readParamsFromDom();
           renderPipeline();
@@ -591,12 +730,14 @@
         const action = event.target.dataset.action;
         if (!action || action === 'type' || action === 'pose-file') return;
         event.preventDefault();
+        if (action === 'run-from') { runPipeline(index); return; }
         if (action === 'live') {
-          CobotPose.readLive().then(pose => applyPoseToStep(step, pose))
+          CobotPose.readLive().then(pose => applyPoseToStep(step, pose, { kind: 'live' }))
             .catch(error => setPipelineResult(`Posa live: ${error.message}`, 'error'));
           return;
         }
         readParamsFromDom();
+        resumeIndex = null;
         if (action === 'remove') steps = steps.filter(item => item.id !== step.id);
         if (action === 'up' && index > 0) [steps[index - 1], steps[index]] = [steps[index], steps[index - 1]];
         if (action === 'down' && index < steps.length - 1) [steps[index + 1], steps[index]] = [steps[index], steps[index + 1]];
@@ -607,6 +748,9 @@
     document.querySelectorAll('#pipeline-steps input').forEach(input => input.disabled = running);
     document.querySelectorAll('#pipeline-steps select, #pipeline-steps button').forEach(control => control.disabled = running || control.disabled);
     document.getElementById('run-pipeline').disabled = running || steps.length === 0;
+    const resume = document.getElementById('resume-pipeline');
+    resume.hidden = running || resumeIndex === null || resumeIndex >= steps.length;
+    resume.textContent = `▶ Riprendi dal passo ${(resumeIndex ?? 0) + 1}`;
     renderPipelineActivity();
     updateRollWarnings();
   }
@@ -620,7 +764,83 @@
       return `<div class="activity-item ${state}"><span class="activity-mark">${marker}</span><span>${index + 1}. ${label}</span>${step.id === activeStepId ? '<span class="spacer">IN ESECUZIONE</span>' : ''}</div>`;
     }).join('');
   }
-  function clearPipeline() { if (running) return; steps = []; renderPipeline(); setPipelineResult(''); }
+  // ── Salvataggio e caricamento della sequenza (.json leggibile e modificabile a mano) ──
+  const SEQUENCE_FORMAT = 'procedure-dsl-sequence';
+  function serializeSequence(list = steps) {
+    return {
+      format: SEQUENCE_FORMAT,
+      version: 1,
+      saved_at: new Date().toISOString(),
+      steps: list.map(step => {
+        const { note, execution, ...params } = step.params;
+        const clean = Object.fromEntries(Object.entries(params).filter(([, value]) =>
+          typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)));
+        return {
+          type: step.type,
+          ...(note ? { note } : {}),
+          ...(typeof execution === 'string' ? { executor: execution } : {}),
+          params: clean,
+          ...(step.source ? { pose_source: step.source } : {}),
+        };
+      }),
+    };
+  }
+  // Valida un file di sequenza e restituisce i blocchi; i parametri mancanti prendono i valori di default.
+  function parseSequence(text) {
+    let data;
+    try { data = JSON.parse(text); } catch { throw new Error('il file non è un JSON valido'); }
+    const list = Array.isArray(data) ? data : (data && Array.isArray(data.steps) ? data.steps : null);
+    if (!list) throw new Error('manca l’elenco "steps"');
+    if (!list.length) throw new Error('la sequenza è vuota');
+    return list.map((item, index) => {
+      const label = `blocco ${index + 1}`;
+      if (!item || typeof item !== 'object' || !TYPE_INFO[item.type]) throw new Error(`${label}: tipo "${item && item.type}" sconosciuto`);
+      const params = {};
+      for (const [key, value] of Object.entries(item.params || {})) {
+        if (!(typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)))) {
+          throw new Error(`${label}: il parametro "${key}" deve essere un numero, un testo o vero/falso`);
+        }
+        params[key] = value;
+      }
+      if (typeof item.executor === 'string' && ['auto', 'timed', 'fly', 'point'].includes(item.executor)) params.execution = item.executor;
+      else if (item.executor !== undefined) throw new Error(`${label}: executor "${item.executor}" non valido (auto, timed, fly, point)`);
+      if (typeof item.note === 'string' && item.note) params.note = item.note;
+      delete params.segment_duration;
+      const source = item.pose_source && typeof item.pose_source === 'object' ? { kind: String(item.pose_source.kind || ''), ...(item.pose_source.name ? { name: String(item.pose_source.name) } : {}) } : null;
+      return { type: item.type, params, ...(source ? { source } : {}) };
+    });
+  }
+  function saveSequence() {
+    readParamsFromDom();
+    if (!steps.length) { setPipelineResult('Non ci sono blocchi da salvare.', 'error'); return; }
+    const suggested = `sequenza-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}`;
+    const name = prompt('Nome del file della sequenza:', suggested);
+    if (name === null) return;
+    const blob = new Blob([JSON.stringify(serializeSequence(), null, 2) + '\n'], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `${name.trim().replace(/\.json$/i, '').replace(/[^\w.-]+/g, '_') || suggested}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    setPipelineResult(`Sequenza di ${steps.length} blocchi salvata in ${link.download}.`, 'good');
+  }
+  async function loadSequenceFile(file) {
+    if (running) return;
+    let loaded;
+    try { loaded = parseSequence(await file.text()); } catch (error) {
+      setPipelineResult(`${file.name}: ${error.message}`, 'error');
+      return;
+    }
+    if (steps.length && !confirm(`Sostituire i ${steps.length} blocchi attuali con i ${loaded.length} del file ${file.name}?`)) return;
+    steps = loaded.map(item => ({ id: nextId++, ...item }));
+    resumeIndex = null;
+    activityState.clear();
+    renderPipeline();
+    setPipelineResult(`Caricati ${steps.length} blocchi da ${file.name}.`, 'good');
+  }
+  function clearPipeline() { if (running) return; resumeIndex = null; steps = []; renderPipeline(); setPipelineResult(''); }
   function setPipelineResult(message, type = '') {
     const el = document.getElementById('pipeline-result');
     el.textContent = message;
@@ -645,7 +865,8 @@
       if (typeof value === 'string' || typeof value === 'boolean') continue;
       if (!Number.isFinite(value)) throw new Error(`${TYPE_INFO[step.type].title}: parametro ${key} non numerico.`);
     }
-    if (['point','fly'].includes(params.execution) && !(params.segment_duration >= .5 && params.segment_duration <= 30)) throw new Error('Durata per punto: 0,5–30 s.');
+    if (['point','fly'].includes(params.execution) && params.duration_mode === 'custom' && !(params.total_duration >= .5 && params.total_duration <= 600)) throw new Error('Durata totale: 0,5–600 s.');
+    if (params.execution === 'fly' && params.simplify_tolerance !== undefined && !(params.simplify_tolerance >= 0 && params.simplify_tolerance <= .5)) throw new Error('Semplificazione del percorso: 0–0,5 rad.');
     if (params.execution === 'fly' && !(params.blend_radius >= 0 && params.blend_radius <= 1)) throw new Error('Raccordo Fly: 0–1 rad.');
     validateExtraParams(step, params);
     return params;
@@ -657,6 +878,7 @@
     };
     switch (step.type) {
       case 'move_home': range('speed_factor', 'speed factor', 0.01, 1); break;
+      case 'moveit_line': range('max_step_mm', 'passo massimo', 1, 50); range('speed_factor', 'speed factor', 0.01, 1); break;
       case 'joint_impedance': range('duration', 'durata', 0.5, 30); break;
       case 'pick_place':
         range('width_mm', 'larghezza presa', 0, 85); range('force', 'forza presa', 0, 140); range('speed_factor', 'speed factor', 0.01, 1);
@@ -676,9 +898,10 @@
           if (p.regrasp_mode === 'retract') range('retract_mm', 'arretramento', 1, 50);
         }
         // fallthrough
-      case 'force_press': case 'force_insert':
+      case 'force_contact': case 'force_press': case 'force_insert':
         range('force', 'forza', 1, 40); range('approach_speed', 'avvicinamento', 0, 0.05);
         range('approach_dist_mm', 'corsa senza contatto', 1, 300); range('lateral_stiffness', 'cedevolezza laterale', 10, 2000);
+        if (step.type === 'force_contact') range('approach_speed', 'avvicinamento', 0.001, 0.05);
         if (step.type === 'force_press') range('hold', 'tempo di mantenimento', 0.5, 600);
         if (step.type === 'force_insert') { range('depth_mm', 'profondità', 0.5, 200); range('max_time', 'timeout', 1, 600); }
         break;
@@ -705,35 +928,48 @@
     const budget = Number.isFinite(precheckBudgetSec) ? precheckBudgetSec : 10;
     return Math.max(60, numWaypoints * segmentDuration * 2 + budget + 30) * 1000;
   }
+  // Il timeout nominale vale solo a robot fermo: finché il Cobot risulta occupato si continua ad
+  // aspettare (la durata vera può superare quella prevista, ad esempio per i raccordi del Fly-by).
+  // Si esce prima solo con lo STOP o se il robot si disconnette o si blocca.
   async function waitForCobotIdle(timeoutMs = 240000, operationStartedAt = Date.now()) {
+    const version = CobotSession.stopVersion();
     const start = Date.now();
+    const hardCapMs = 30 * 60 * 1000;
+    let deadline = start + timeoutMs;
     let observedBusy = false;
     let consecutiveIdle = 0;
     // L'API risponde 202 dopo aver acquisito il lock. Se il movimento breve finisce
     // prima del primo poll, due letture idle stabili sono comunque una conclusione valida.
     await new Promise(resolve => setTimeout(resolve, 350));
-    while (Date.now() - start < timeoutMs) {
+    while (Date.now() < Math.min(deadline, start + hardCapMs)) {
+      MoveItFlow.checkStop(version);
       const { ok, data } = await cobot('GET', 'api/robot/status');
       if (!ok) throw new Error(data.error || 'Impossibile leggere lo stato del robot.');
       if (!data.connected) throw new Error('Robot disconnesso durante la pipeline.');
-      if (data.mode === 'error_locked') throw new Error('Robot in ERROR_LOCKED: controllare errori e Desk/FCI.');
+      if (data.connection_lost) throw new OperationError(`Connessione al robot persa${data.connection_error ? ` (${data.connection_error})` : ''}.`, 'connection_lost');
+      if (data.mode === 'error_locked') {
+        const last = data.last_operation;
+        if (last && !last.success && last.error) throw operationError(last);
+        throw new Error('Robot in ERROR_LOCKED: controllare errori e Desk/FCI.');
+      }
       if (data.busy) {
         observedBusy = true;
         consecutiveIdle = 0;
-        setPipelineResult(`Operazione in corso: ${data.current_operation || activeStepTitle() || 'attendo cobot'}${Number.isFinite(data.progress) ? ` · ${data.progress.toFixed(1)}%` : ''}`);
+        deadline = Math.max(deadline, Date.now() + 20000);
+        setPipelineResult(`Movimento in corso: ${data.current_operation || activeStepTitle() || 'attendo cobot'}${Number.isFinite(data.progress) ? ` · ${data.progress.toFixed(1)}%` : ''}`);
       } else {
         consecutiveIdle += 1;
         if (consecutiveIdle >= 2 && (observedBusy || Date.now() - operationStartedAt >= 500)) {
           const last = data.last_operation;
           if (last && !last.success && last.completed_at && Date.parse(last.completed_at) >= operationStartedAt) {
-            throw new Error(last.error || `Operazione ${last.operation} terminata senza successo.`);
+            throw operationError(last, `Operazione ${last.operation} terminata senza successo.`);
           }
           return;
         }
       }
       await new Promise(resolve => setTimeout(resolve, 300));
     }
-    throw new Error('Timeout attendendo la fine dell’operazione cobot.');
+    throw new Error('Timeout attendendo la fine dell’operazione cobot (il robot risulta ancora occupato: premere STOP se necessario).');
   }
   async function executeDirectMotion(endpoint, body, timeoutMs = 240000) {
     const version = CobotSession.stopVersion();
@@ -741,45 +977,35 @@
     MoveItFlow.checkStop(version);
     const operationStartedAt = Date.now();
     const response = await cobot('POST', endpoint, body);
-    if (!response.ok) throw new Error(response.data.error || `Richiesta rifiutata (${endpoint}).`);
+    if (!response.ok) throw new OperationError(response.data.error || `Richiesta rifiutata (${endpoint}).`, response.data.error_code);
     if (response.data.status === 'accepted') await waitForCobotIdle(timeoutMs, operationStartedAt);
     const last = (await MoveItFlow.readyCobot(cobot)).last_operation;
     if (response.data.status === 'accepted' && (!last?.success || last.completed_at === before.last_operation?.completed_at)) {
-      throw new Error(last?.error || 'Esito del movimento non confermato');
+      throw operationError(last);
     }
     return response.data;
   }
   async function executeMoveIt(step, params) {
     const version = CobotSession.stopVersion();
     const source = await MoveItFlow.pipelineStatus(moveit);
+    if (typeof checkAccelerationLimits === 'function') checkAccelerationLimits(source);
     const startState = await cobot('GET', 'api/robot/state');
     if (!startState.ok || !Array.isArray(startState.data.joint_positions) || startState.data.joint_positions.length !== 7) {
       throw new Error(startState.data.error || 'Stato articolare reale non disponibile.');
     }
-    const start_joint_positions = Object.fromEntries(startState.data.joint_positions.map((v, i) => [FR3_JOINT_NAMES[i], v]));
-    let planPath;
-    let planBody;
-    if (step.type === 'moveit_pose') {
-      planPath = 'moveit/plan-pose';
-      planBody = { position: { x: params.x, y: params.y, z: params.z }, rpy: [params.roll, params.pitch, params.yaw], speed_factor: params.speed_factor, start_joint_positions };
-    } else {
-      planPath = 'moveit/plan-joint';
-      planBody = { joint_positions: Object.fromEntries(FR3_JOINT_NAMES.map((name, i) => [name, params[`q${i}`]])), speed_factor: params.speed_factor, start_joint_positions };
-    }
     MoveItFlow.checkStop(version);
-    const plan = await moveit('POST', planPath, planBody);
-    if (!plan.ok || !plan.data.success) throw new Error(plan.data.error || `MoveIt: ${plan.data.error_name || 'nessun piano trovato'}`);
+    const plan = await planMoveItStep(step, params, startState.data.joint_positions);
     const trajectory = plan.data.trajectory;
-    const points = trajectory && trajectory.points;
-    if (!Array.isArray(points) || points.length === 0) throw new Error('MoveIt ha restituito una traiettoria vuota.');
+    const points = trajectory.points;
     if (source.mode !== plan.data.executor) throw new Error('Configurazione MoveIt cambiata durante il piano.');
     const method = params.execution || 'auto';
     const waypoints = MoveItFlow.ordered(trajectory,FR3_JOINT_NAMES);
+    const planned = planSummary(plan.data);
     if (method === 'auto' && source.mode === 'ros') {
       setPipelineResult('Esecuzione ROS e restituzione della FCI a Cobot…');
       await MoveItFlow.native(plan.data,moveit,version);
       await MoveItFlow.readyCobot(cobot);
-      return `${points.length} punti eseguiti da ROS`;
+      return `${points.length} punti eseguiti da ROS${planned}`;
     }
     setPipelineResult('Verifica controllo FCI e posizione iniziale…');
     await MoveItFlow.prepareCobot(plan.data,moveit,async()=>{
@@ -790,16 +1016,46 @@
     const before = await MoveItFlow.readyCobot(cobot);
     const timed = method === 'auto' || method === 'timed';
     const endpoint = timed ? 'execute-timed' : (method === 'fly' ? 'execute-trajectory-fly' : 'execute-trajectory');
-    const payload = timed ? trajectory : {waypoints, check_plan_start:true, speed_factor:params.speed_factor, segment_duration:params.segment_duration, blend_radius:params.blend_radius};
-    const duration = timed ? points.at(-1).time_from_start : points.length * params.segment_duration;
+    // durata complessiva: quella calcolata da MoveIt (già scalata dallo speed factor) o quella scelta
+    const planDuration = points.at(-1).time_from_start;
+    const totalDuration = params.duration_mode === 'custom' && Number.isFinite(params.total_duration) ? params.total_duration : planDuration;
+    const payload = timed ? trajectory : {waypoints, check_plan_start:true, speed_factor:params.speed_factor, total_duration:totalDuration, blend_radius:params.blend_radius, simplify_tolerance:params.simplify_tolerance};
+    const duration = timed ? planDuration : totalDuration;
     const operationStartedAt = Date.now();
     MoveItFlow.checkStop(version);
     const execution = await cobot('POST', `api/motion/${endpoint}`, payload);
-    if (!execution.ok || execution.data.status !== 'accepted') throw new Error(execution.data.error || 'Cobot ha rifiutato la traiettoria.');
-    await waitForCobotIdle(trajectoryTimeoutMs(1, duration, execution.data.precheck_timeout_sec), operationStartedAt);
+    if (!execution.ok || execution.data.status !== 'accepted') throw new OperationError(execution.data.error || 'Cobot ha rifiutato la traiettoria.', execution.data.error_code);
+    // la risposta 202 porta la durata vera (può essere più lunga di quella richiesta)
+    const realDuration = Number.isFinite(execution.data.duration) ? execution.data.duration : duration;
+    if (execution.data.warning) setPipelineResult(execution.data.warning, '');
+    await waitForCobotIdle(trajectoryTimeoutMs(1, realDuration, execution.data.precheck_timeout_sec), operationStartedAt);
     const last = (await MoveItFlow.readyCobot(cobot)).last_operation;
-    if (!last?.success || last.completed_at === before.last_operation?.completed_at) throw new Error(last?.error || 'Esito del movimento non confermato');
-    return `${points.length} punti eseguiti da Cobot · ${method}`;
+    if (!last?.success || last.completed_at === before.last_operation?.completed_at) throw operationError(last);
+    return `${points.length} punti eseguiti da Cobot · ${method}${execution.data.warning ? ` · ${execution.data.warning}` : ''}${planned}`;
+  }
+  function planSummary(plan) {
+    return Number.isFinite(plan.fraction) ? ` · percorso ${(plan.fraction * 100).toFixed(0)}%` : '';
+  }
+  // Pianifica un blocco MoveIt a partire da `startJoints` (7 valori): la posizione reale o la fine del blocco precedente.
+  async function planMoveItStep(step, params, startJoints) {
+    const start_joint_positions = Object.fromEntries(startJoints.map((v, i) => [FR3_JOINT_NAMES[i], v]));
+    let planPath;
+    let planBody;
+    if (step.type === 'moveit_pose') {
+      planPath = 'moveit/plan-pose';
+      planBody = { position: { x: params.x, y: params.y, z: params.z }, rpy: [params.roll, params.pitch, params.yaw], speed_factor: params.speed_factor, start_joint_positions };
+    } else if (step.type === 'moveit_line') {
+      planPath = 'moveit/plan-cartesian';
+      planBody = { position: { x: params.x, y: params.y, z: params.z }, rpy: [params.roll, params.pitch, params.yaw], speed_factor: params.speed_factor,
+        max_step: params.max_step_mm / 1000, avoid_collisions: params.avoid_collisions !== false, min_fraction: 1, start_joint_positions };
+    } else {
+      planPath = 'moveit/plan-joint';
+      planBody = { joint_positions: Object.fromEntries(FR3_JOINT_NAMES.map((name, i) => [name, params[`q${i}`]])), speed_factor: params.speed_factor, start_joint_positions };
+    }
+    const plan = await moveit('POST', planPath, planBody);
+    if (!plan.ok || !plan.data.success) throw new Error(plan.data.error || `MoveIt: ${plan.data.error_name || 'nessun piano trovato'}`);
+    if (!Array.isArray(plan.data.trajectory?.points) || plan.data.trajectory.points.length === 0) throw new Error('MoveIt ha restituito una traiettoria vuota.');
+    return plan;
   }
   async function executeGripper(step, params) {
     const paths = {
@@ -813,7 +1069,7 @@
     const [endpoint, body] = paths[step.type];
     const operationStartedAt = Date.now();
     const response = await cobot('POST', endpoint, body);
-    if (!response.ok) throw new Error(response.data.error || `${endpoint} fallito.`);
+    if (!response.ok) throw new OperationError(response.data.error || `${endpoint} fallito.`, response.data.error_code);
     if (step.type === 'gripper_home') {
       await waitForCobotIdle(30000, operationStartedAt);
       const state = await cobot('GET', 'api/gripper/state');
@@ -825,8 +1081,11 @@
     }
     return response.data.operation || response.data.status || 'completato';
   }
-  async function runPipeline() {
+  let resumeIndex = null;  // primo blocco non completato dopo un'interruzione
+  function resumePipeline() { if (resumeIndex !== null) runPipeline(resumeIndex); }
+  async function runPipeline(startIndex = 0) {
     if (running || !steps.length) return;
+    if (!Number.isInteger(startIndex) || startIndex < 0 || startIndex >= steps.length) startIndex = 0;
     readParamsFromDom();
     let validated;
     try {
@@ -836,54 +1095,71 @@
       return;
     }
     const robot = await cobot('GET', 'api/robot/status');
-    if (!robot.ok || !robot.data.connected || robot.data.busy || robot.data.mode === 'error_locked') {
+    if (!robot.ok || !robot.data.connected || robot.data.busy || robot.data.mode === 'error_locked' || robot.data.connection_lost) {
       const reason = !robot.ok
         ? (robot.data.error || 'Servizio cobot non raggiungibile.')
         : (!robot.data.connected ? 'Connettere il robot prima di eseguire la pipeline.'
-          : robot.data.busy ? 'Il robot è occupato: attendere il completamento dell’operazione.'
+          : robot.data.connection_lost ? 'Connessione al robot persa: usare Disconnect e poi Connect.'
+          : robot.data.busy ? `Movimento in corso (${robot.data.current_operation || 'operazione hardware'}${Number.isFinite(robot.data.progress) ? `, ${robot.data.progress.toFixed(0)}%` : ''}): attendere la fine oppure premere STOP.`
             : 'Robot in ERROR_LOCKED: eseguire il recovery prima della pipeline.');
       setPipelineResult(reason, 'error');
       return;
     }
-    const sequence = validated.map(({ step,params }, index) => `${index + 1}. ${TYPE_INFO[step.type].title}${params.execution ? ' · '+params.execution : ''}`).join('\n');
-    const rollWarnings = validated.map(({ step, params }, index) =>
-      stepRolls(step, params).some(rollNearZero) ? `${index + 1}. ${TYPE_INFO[step.type].title}` : null).filter(Boolean);
+    const toRun = validated.slice(startIndex);
+    const sequence = toRun.map(({ step,params }, offset) => `${startIndex + offset + 1}. ${TYPE_INFO[step.type].title}${params.execution ? ' · '+params.execution : ''}${params.blend_next === true && CHAINABLE.includes(step.type) ? ' ⤳ senza fermarsi' : ''}`).join('\n');
+    const rollWarnings = toRun.map(({ step, params }, offset) =>
+      stepRolls(step, params).some(rollNearZero) ? `${startIndex + offset + 1}. ${TYPE_INFO[step.type].title}` : null).filter(Boolean);
     const rollNote = rollWarnings.length
       ? `\n\n⚠ ATTENZIONE: roll ≈ 0 (end effector verso l’alto, di norma si usa ≈ 180°) in:\n${rollWarnings.join('\n')}\nPossibili movimenti inconsueti o stop per limiti del Desk.` : '';
-    const forceNote = validated.some(({ step }) => TYPE_INFO[step.type].kind === 'force')
+    const forceNote = toRun.some(({ step }) => TYPE_INFO[step.type].kind === 'force')
       ? '\n\n⚠ La pipeline applica una forza reale: verificare che l’area sia libera e che il pezzo sia fissato.' : '';
-    if (!confirm(`Eseguire questa pipeline? Il cobot si muoverà realmente.\n\n${sequence}${rollNote}${forceNote}`)) return;
+    const intro = startIndex > 0 ? `Riprendere dal passo ${startIndex + 1}?` : 'Eseguire questa pipeline?';
+    if (!confirm(`${intro} Il cobot si muoverà realmente.\n\n${sequence}${rollNote}${forceNote}`)) return;
     running = true;
-    activityState.clear();
-    validated.forEach(({ step }) => activityState.set(step.id, 'pending'));
+    resumeIndex = null;
+    if (startIndex === 0) activityState.clear();
+    validated.slice(startIndex).forEach(({ step }) => activityState.set(step.id, 'pending'));
     renderPipelineActivity();
     renderPipeline();
     setPipelineResult('Pipeline in esecuzione…', '');
+    let current = startIndex;
     try {
       const version = CobotSession.stopVersion();
       await CobotSession.ensure();
-      if (validated.some(({step})=>step.type.startsWith('moveit_'))) await MoveItFlow.pipelineStatus(moveit);
-      for (let i = 0; i < validated.length; i++) {
+      if (toRun.some(({step})=>step.type.startsWith('moveit_'))) {
+        const status = await MoveItFlow.pipelineStatus(moveit);
+        checkAccelerationLimits(status);
+      }
+      for (let i = startIndex; i < validated.length; ) {
+        current = i;
         await MoveItFlow.readyCobot(cobot);
         MoveItFlow.checkStop(version);
-        const { step, params } = validated[i];
-        const title = TYPE_INFO[step.type].title;
-        activeStepId = step.id;
-        activityState.set(step.id, 'running');
+        const end = chainEnd(validated, i);
+        const group = validated.slice(i, end + 1);
+        const title = group.length > 1
+          ? `Percorso raccordato (${group.length} blocchi)`
+          : TYPE_INFO[group[0].step.type].title;
+        group.forEach(({ step }) => activityState.set(step.id, 'running'));
+        activeStepId = group[0].step.id;
         renderPipeline();
-        setPipelineResult(`Operazione ${i + 1}/${validated.length}: ${title}`);
+        setPipelineResult(`Operazione ${i + 1}${group.length > 1 ? `–${end + 1}` : ''}/${validated.length}: ${title}`);
         try {
-          const result = await executeStep(step, params);
+          const result = group.length > 1
+            ? await executeBlendedChain(group)
+            : await executeStep(group[0].step, group[0].params);
           MoveItFlow.checkStop(version);
-          stepResult(step, String(result), true);
+          group.forEach(({ step }) => stepResult(step, String(result), true));
         } catch (error) {
-          stepResult(step, error.message, false);
+          group.forEach(({ step }) => stepResult(step, error.message, false));
+          popupForError(error);
           throw new Error(`${title}: ${error.message}`);
         }
+        i = end + 1;
       }
       setPipelineResult('Pipeline completata.', 'good');
     } catch (error) {
-      setPipelineResult(`Pipeline interrotta: ${error.message}`, 'error');
+      resumeIndex = current;
+      setPipelineResult(`Pipeline interrotta al passo ${current + 1}: ${error.message}`, 'error');
     } finally {
       running = false;
       activeStepId = null;
@@ -902,7 +1178,7 @@
       case 'move_home': return JSON.stringify(await executeDirectMotion('api/motion/move-home', { speed_factor:p.speed_factor }));
       case 'joint_impedance': return JSON.stringify(await executeDirectMotion('api/motion-position-control/move-impedance', { positions:value(...JOINT_LABELS.map((_, i) => `q${i}`)), duration:p.duration }));
       case 'pick_place': return JSON.stringify(await executeDirectMotion('api/motion/pick-and-place', { grasp_width_mm:p.width_mm, grasp_force:p.force, speed_factor:p.speed_factor }, 600000));
-      case 'force_press': case 'force_insert': case 'force_screw': return JSON.stringify(await executeForce(step, p));
+      case 'force_contact': case 'force_press': case 'force_insert': case 'force_screw': return JSON.stringify(await executeForce(step, p));
       default: throw new Error('Tipo di movimento non supportato.');
     }
   }
@@ -910,7 +1186,11 @@
     const common = { force:p.force, approach_speed:p.approach_speed, max_approach_distance:p.approach_dist_mm / 1000, lateral_stiffness:p.lateral_stiffness };
     const approachSec = p.approach_speed > 0 ? (p.approach_dist_mm / 1000) / p.approach_speed : 0;
     let endpoint, body, estimatedSec;
-    if (step.type === 'force_press') {
+    if (step.type === 'force_contact') {
+      endpoint = 'api/motion-force/contact';
+      body = common;
+      estimatedSec = approachSec + 5;
+    } else if (step.type === 'force_press') {
       endpoint = 'api/motion-force/apply';
       body = { ...common, duration:p.hold };
       estimatedSec = approachSec + p.hold + 5;
@@ -964,6 +1244,87 @@
     await executeGripper({ type: 'gripper_release' }, {});
     return 'Pick & Place MoveIt completato: oggetto rilasciato alla destinazione';
   }
+  // Unisce blocchi di movimento consecutivi in un solo percorso raccordato (equivalente di point2point:false):
+  // ogni blocco è pianificato a partire dalla fine del precedente, poi tutti i waypoint partono in un
+  // unico controllo libfranka e il robot non si ferma ai confini tra i blocchi.
+  async function executeBlendedChain(items) {
+    const version = CobotSession.stopVersion();
+    const needsMoveIt = items.some(({ step }) => step.type.startsWith('moveit_'));
+    const source = needsMoveIt ? await MoveItFlow.pipelineStatus(moveit) : null;
+    if (source && typeof checkAccelerationLimits === 'function') checkAccelerationLimits(source);
+    const startState = await cobot('GET', 'api/robot/state');
+    if (!startState.ok || !Array.isArray(startState.data.joint_positions) || startState.data.joint_positions.length !== 7) {
+      throw new Error(startState.data.error || 'Stato articolare reale non disponibile.');
+    }
+    const actualStart = startState.data.joint_positions.slice();
+    let current = actualStart;
+    let lastPlan = null;
+    let firstPlanStart = null;
+    let allTimed = true;
+    let totalDuration = 0;
+    let speed = 1;
+    let blend = null;
+    let simplify = null;
+    const waypoints = [];
+    const keep = [];
+    for (const [index, { step, params }] of items.entries()) {
+      MoveItFlow.checkStop(version);
+      setPipelineResult(`Percorso raccordato: preparo il blocco ${index + 1}/${items.length} · ${TYPE_INFO[step.type].title}`);
+      speed = Math.min(speed, Number.isFinite(params.speed_factor) ? params.speed_factor : 0.2);
+      let block;
+      if (step.type === 'move_home') {
+        block = [HOME_Q];
+        allTimed = false;
+      } else if (step.type === 'joint_absolute') {
+        block = [JOINT_LABELS.map((_, i) => params[`q${i}`])];
+        allTimed = false;
+      } else {
+        const plan = await planMoveItStep(step, params, current);
+        if (source.mode !== plan.data.executor) throw new Error('Configurazione MoveIt cambiata durante il piano.');
+        block = MoveItFlow.ordered(plan.data.trajectory, FR3_JOINT_NAMES);
+        if (!lastPlan) firstPlanStart = block[0];
+        lastPlan = plan;
+        const planDuration = plan.data.trajectory.points.at(-1).time_from_start;
+        totalDuration += params.duration_mode === 'custom' && Number.isFinite(params.total_duration) ? params.total_duration : planDuration;
+        if (blend === null && Number.isFinite(params.blend_radius)) blend = params.blend_radius;
+        if (simplify === null && Number.isFinite(params.simplify_tolerance)) simplify = params.simplify_tolerance;
+      }
+      waypoints.push(...block);
+      keep.push(waypoints.length - 1);
+      current = waypoints.at(-1);
+    }
+    if (lastPlan) {
+      setPipelineResult('Verifica controllo FCI e posizione iniziale…');
+      await MoveItFlow.prepareCobot(lastPlan.data, moveit, async () => {
+        const state = await cobot('GET', 'api/robot/state');
+        if (!state.ok || !Array.isArray(state.data.joint_positions)) throw new Error('Stato Cobot non disponibile');
+        return state.data.joint_positions;
+      }, items[0].step.type.startsWith('moveit_') ? firstPlanStart : actualStart, version);
+    }
+    const before = await MoveItFlow.readyCobot(cobot);
+    const payload = {
+      waypoints, keep_indices: keep, speed_factor: speed, check_plan_start: true,
+      blend_radius: blend ?? 0.15, simplify_tolerance: simplify ?? 0.03,
+      ...(allTimed && totalDuration > 0 ? { total_duration: totalDuration } : {}),
+    };
+    const operationStartedAt = Date.now();
+    MoveItFlow.checkStop(version);
+    const execution = await cobot('POST', 'api/motion/execute-trajectory-fly', payload);
+    if (!execution.ok || execution.data.status !== 'accepted') throw new OperationError(execution.data.error || 'Cobot ha rifiutato il percorso.', execution.data.error_code);
+    const realDuration = Number.isFinite(execution.data.duration) ? execution.data.duration : (totalDuration || waypoints.length * 5);
+    if (execution.data.warning) setPipelineResult(execution.data.warning, '');
+    await waitForCobotIdle(trajectoryTimeoutMs(1, realDuration, execution.data.precheck_timeout_sec), operationStartedAt);
+    const last = (await MoveItFlow.readyCobot(cobot)).last_operation;
+    if (!last?.success || last.completed_at === before.last_operation?.completed_at) throw operationError(last);
+    return `${items.length} blocchi eseguiti in un solo percorso raccordato (${waypoints.length} punti${Number.isFinite(execution.data.duration) ? `, ${execution.data.duration.toFixed(1)} s` : ''})${execution.data.warning ? ` · ${execution.data.warning}` : ''}`;
+  }
+  // indice dell'ultimo blocco della catena che inizia in `start` (== start se il blocco non si raccorda)
+  function chainEnd(validated, start) {
+    let end = start;
+    while (end < validated.length - 1 && validated[end].params.blend_next === true
+      && CHAINABLE.includes(validated[end].step.type) && CHAINABLE.includes(validated[end + 1].step.type)) end++;
+    return end;
+  }
   async function executeStep(step, params) {
     if (TYPE_INFO[step.type].kind === 'gripper') return executeGripper(step, params);
     if (step.type.startsWith('moveit_')) return executeMoveIt(step, params);
@@ -973,7 +1334,7 @@
   }
 
   // ── Pose da file / live: valori assoluti nei blocchi ──────────────────────
-  const CART_TYPES = ['cartesian_pose', 'moveit_pose'];
+  const CART_TYPES = ['cartesian_pose', 'moveit_pose', 'moveit_line'];
   const JOINT_TYPES = ['joint_absolute', 'moveit_joint', 'joint_impedance'];
   const r6 = v => Math.round(v * 1e6) / 1e6;
   let poseLibrary = [];
@@ -981,6 +1342,10 @@
   try { poseLibrary = JSON.parse(localStorage.getItem('poseLibrary') || '[]'); } catch { poseLibrary = []; }
   nextPoseId = poseLibrary.reduce((m, e) => Math.max(m, e.id), 0) + 1;
 
+  function chainOption(step) {
+    if (!CHAINABLE.includes(step.type)) return '';
+    return `<label class="chain-option"><input type="checkbox" data-param="blend_next" ${step.params.blend_next === true ? 'checked' : ''}> Passa senza fermarti al blocco successivo (un solo percorso raccordato, eseguito da Cobot)</label>`;
+  }
   function stepPoseTools(step) {
     if (![...CART_TYPES, ...JOINT_TYPES].includes(step.type)) return '';
     const options = poseLibrary.map(e => `<option value="${e.id}">${e.name.replace(/[<&"]/g, '')}</option>`).join('');
@@ -989,7 +1354,7 @@
       <select data-action="pose-file"><option value="" selected disabled>📂 Posa da file…</option>${options}</select></div>`;
   }
 
-  function applyPoseToStep(step, pose) {
+  function applyPoseToStep(step, pose, source) {
     readParamsFromDom();
     try {
       if (CART_TYPES.includes(step.type)) {
@@ -1005,13 +1370,14 @@
       setPipelineResult(`Posa non applicabile: ${error.message}`, 'error');
       return;
     }
+    if (source) step.source = source;
     renderPipeline();
     setPipelineResult('Valori assoluti della posa inseriti nel blocco.', 'good');
   }
 
-  function stepFromPose(pose, type) {
+  function stepFromPose(pose, type, source) {
     steps.push({ id: nextId++, type, params: {} });
-    applyPoseToStep(steps[steps.length - 1], pose);
+    applyPoseToStep(steps[steps.length - 1], pose, source);
   }
 
   function poseTypeFor(pose, wanted) {
@@ -1042,7 +1408,7 @@
   function addStepFromLibrary(id, type) {
     if (running) return;
     const entry = poseLibrary.find(e => e.id === id);
-    if (entry) stepFromPose(entry.pose, type);
+    if (entry) stepFromPose(entry.pose, type, { kind: 'file', name: entry.name });
   }
   function removePose(id) { poseLibrary = poseLibrary.filter(e => e.id !== id); persistPoses(); renderPoseLibrary(); }
 
@@ -1079,7 +1445,7 @@
     const wanted = document.getElementById('drop-type').value;
     for (const entry of entries) {
       const type = poseTypeFor(entry.pose, wanted);
-      if (type) stepFromPose(entry.pose, type);
+      if (type) stepFromPose(entry.pose, type, { kind: 'file', name: entry.name });
     }
   }
 
@@ -1095,6 +1461,7 @@
     e.preventDefault(); dropzone.classList.remove('over');
     if (isFileDrag(e)) loadPoseFiles(Array.from(e.dataTransfer.files));
   });
+  document.getElementById('sequence-file-input').addEventListener('change', e => { const [file] = e.target.files; e.target.value = ''; if (file) loadSequenceFile(file); });
   document.getElementById('pose-file-input').addEventListener('change', e => { loadPoseFiles(Array.from(e.target.files)); e.target.value = ''; });
   pipelinePanel.addEventListener('dragover', e => { if (isFileDrag(e) || isPoseDrag(e)) { e.preventDefault(); pipelinePanel.classList.add('over'); } });
   pipelinePanel.addEventListener('dragleave', e => { if (!pipelinePanel.contains(e.relatedTarget)) pipelinePanel.classList.remove('over'); });
@@ -1139,12 +1506,21 @@
     });
   }
   document.getElementById('pipeline-steps').addEventListener('input', updateRollWarnings);
+  // i valori digitati nei blocchi non passano da renderPipeline: salvali a ogni modifica
+  ['input', 'change'].forEach(type => document.getElementById('pipeline-steps').addEventListener(type, () => { readParamsFromDom(); persistSteps(); }));
+  // lasciare la pagina durante l'esecuzione interrompe la sequenza (il robot completa solo il movimento in corso)
+  window.addEventListener('beforeunload', event => {
+    if (!running) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
   document.getElementById('default-roll').value = r6(defaultRoll() * CobotPose.DEG);
   document.getElementById('angle-unit').value = angleUnit;
   setAngleUnit(angleUnit);
   renderPoseLibrary();
   refreshBuilderTelemetry();
   setInterval(refreshBuilderTelemetry, 1000);
+  refreshMoveItNotices();
   renderPipeline();
 </script>
 </body>

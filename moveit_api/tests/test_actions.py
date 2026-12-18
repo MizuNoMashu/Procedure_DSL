@@ -21,7 +21,7 @@ def test_ros_execution(monkeypatch):
     monkeypatch.delenv('ROBOT_STATE_URL', raising=False)
     modules = ['rclpy.action', 'rclpy.node', 'geometry_msgs.msg', 'moveit_msgs.action',
                'moveit_msgs.msg', 'moveit_msgs.srv', 'rcl_interfaces.srv', 'sensor_msgs.msg',
-               'shape_msgs.msg', 'std_msgs.msg']
+               'shape_msgs.msg', 'std_msgs.msg', 'trajectory_msgs.msg', 'builtin_interfaces.msg']
     with patch.dict(sys.modules, {name: MagicMock() for name in modules}):
         api = importlib.import_module('routes')
         ros = importlib.import_module('moveit_client.interface')

@@ -55,10 +55,30 @@ Il piano è un `CollisionObject` nel diff della singola richiesta: non è un ost
 
 ## Esecuzione
 
-`POST /moveit/plan-joint`, `/moveit/plan-named` e `/moveit/plan-pose` restituiscono `trajectory`, `executor` e, in modalità ROS, `plan_id`. `speed_factor` scala la pianificazione. Le richieste non avviano movimenti.
+`POST /moveit/plan-joint`, `/moveit/plan-named`, `/moveit/plan-pose` e `/moveit/plan-cartesian` restituiscono `trajectory`, `executor` e, in modalità ROS, `plan_id`. `speed_factor` scala la pianificazione. Le richieste non avviano movimenti.
 
 - **Cobot:** `POST /api/motion/execute-timed` con il contenuto di `trajectory` e sessione attiva. `202` indica accettazione: verificare `last_operation` su `/api/robot/status`. Sono richiesti 7 giunti, tempi da zero distanziati di almeno 1 ms, velocità iniziale e finale nulle. Interpolazione quintica con accelerazioni, cubica senza. Il controller verifica lo start desiderato `q_d` (tolleranza 0,0001 rad), limiti e singolarità; se rifiuta il piano, ripianificare. La verifica cinematica non equivale a un nuovo controllo collisioni della curva interpolata. Punto-punto e Fly sono opzioni manuali distinte, non riproducono i tempi originali.
 - **ROS:** avviare senza override sim, ad esempio `MOVEIT_EXECUTOR=ros USE_FAKE_HARDWARE=true docker compose up --build --no-deps moveit ui`. Inviare `POST /moveit/execute` con `{"plan_id":"…"}`. Solo l'ultimo piano, una volta, senza accettare traiettorie arbitrarie dal client. Risposta sincrona (timeout risultato 120 s); `POST /moveit/cancel` richiede l'annullamento del goal ROS, non del servizio cobot. L'API ROS non usa la coda delle sessioni pylibfranka. Verificare il risultato e lo stato prima di inviare altri comandi.
+
+### Percorso rettilineo (`POST /moveit/plan-cartesian`)
+
+`plan-pose` usa la posa solo come obiettivo per OMPL: il TCP non segue una retta. `plan-cartesian` chiama `compute_cartesian_path` (`moveit_msgs/GetCartesianPath`) e restituisce una traiettoria articolare rettilinea nello spazio cartesiano, valida per `/moveit/execute`, `/moveit/handoff` e `POST /api/motion/execute-timed` come gli altri piani.
+
+Richiesta: `waypoints` (lista di pose `{"position":{x,y,z}, "rpy":[r,p,y] | "orientation":{x,y,z,w}}`, almeno una; una sola = bersaglio) oppure `position` + `rpy`/`orientation` al livello superiore. Opzionali: `group`, `link_name`, `frame_id`, `start_joint_positions` (come `plan-joint`), `speed_factor` (0,1] default 0,2, `max_step` metri tra i punti (0, 0,05] default 0,005, `jump_threshold` salto massimo di un giunto tra due punti in rad default 1,0, `avoid_collisions` default `true`, `min_fraction` (0,1] default 1,0.
+
+Risposta: come gli altri `plan-*` (`success`, `plan_id`, `executor`, `error_code`, `error_name`, `planning_time`, `trajectory`) più `fraction` (0..1 del percorso raggiunto), `max_joint_jump` (rad), `path_length_m` (stima, `null` se la FK di partenza non è disponibile), `warnings` e, se `success` è `false`, `error` leggibile. `error_name` può essere `PATH_INCOMPLETE` (frazione sotto `min_fraction`), `JOINT_JUMP`, `PATH_EMPTY` o il codice MoveIt del servizio; in questi casi `plan_id` è `null`.
+
+Il servizio restituisce un percorso senza tempi: `cartesian_path.py` assegna in Python tempi, velocità e accelerazioni (minimum-jerk sull'ascissa curvilinea, da fermo a fermo, `dt` ≥ 1 ms) rispettando `speed_factor` × 0,75 dei limiti FR3 di `fr3_limits.py`, così da superare il pre-check Cobot (0,8). Nei punti con svolta brusca (>30° nello spazio dei giunti, ad esempio tra waypoint) il moto si ferma. Le posizioni sono quelle di MoveIt; si scartano solo punti consecutivi identici. Limiti: il controller Cobot accetta al massimo 10000 punti e 600 s; `compute_cartesian_path` non riceve il tavolo del simulatore (il piano di lavoro viene segnalato in `warnings`).
+
+### Limiti di accelerazione
+
+Il `moveit.launch.py` upstream non passa nessun `joint_limits.yaml` a `move_group`: MoveIt registra «Joint acceleration limits are not defined» e usa 1 rad/s². `joint_limits.yaml` contiene posizione, velocità e accelerazione dei 7 giunti con gli stessi valori del controller Cobot (`FR3_Q_MIN/MAX`, `FR3_DQ_MAX`, `FR3_DDQ_MAX`, copiati in `fr3_limits.py`). `Dockerfile` esegue `apply_joint_limits.py` prima di `colcon build`: copia il file in `franka_fr3_moveit_config/config` e aggiunge `robot_description_planning` ai parametri di `move_group` (la build fallisce se il launch upstream cambia forma). Vale sia per `entrypoint.sh` sia per la lease dinamica. `sim_adapter.launch.py` imposta già le accelerazioni dal controller del simulatore.
+
+`GET /moveit/status` include `acceleration_limits`: `{"defined": true|false|null, "missing_joints": [...], "message": "…"|null}`, letto dai parametri `robot_description_planning.joint_limits.<giunto>.has_acceleration_limits` e `max_acceleration` di `move_group`. `null` = non ancora leggibile (move_group non avviato, ad esempio con driver lazy); la lettura avviene in background, ritenta ogni 5 s e dopo il primo successo resta in cache, quindi la risposta non attende mai ROS.
+
+### Pronto del driver hardware
+
+Con `USE_FAKE_HARDWARE=false` il primo `/joint_states` arriva da `joint_state_publisher` con tutti i giunti a 0, prima che `joint_state_broadcaster` pubblichi lo stato reale: `POST /moveit/execute` verrebbe rifiutato («start point deviates from current robot state»). La lease considera quindi il driver pronto solo quando `/joint_states` coincide, entro `MOVEIT_DRIVER_JOINT_TOLERANCE` (default 0,05 rad), con il campo opzionale `joint_positions` della risposta di Cobot a `POST /acquire` (lista di 7 radianti in ordine `fr3_joint1..7`). Senza il campo accetta solo uno stato plausibile (non tutto a zero e dentro i limiti FR3).
 
 ## Evidenza dei test
 
